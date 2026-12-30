@@ -1,12 +1,10 @@
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
 // Skrin utama.
 struct ContentView: View {
     @StateObject private var vm: SyncViewModel
     @State private var showSettings = false
-    @State private var showFolderPicker = false
 
     init() {
         _vm = StateObject(wrappedValue: SyncViewModel())
@@ -42,15 +40,6 @@ struct ContentView: View {
             }
             .sheet(isPresented: $vm.showConflictSheet) {
                 ConflictResolutionView(vm: vm)
-            }
-            // Guna fileImporter asli SwiftUI supaya callback dan penutupan
-            // pemilih dikendalikan oleh sistem (tiada sheet bersarang).
-            .fileImporter(
-                isPresented: $showFolderPicker,
-                allowedContentTypes: [.folder],
-                allowsMultipleSelection: false
-            ) { result in
-                handleFolderImport(result)
             }
             .onAppear {
                 // Auto pilih folder Documents app jika belum ada folder dipilih.
@@ -97,7 +86,20 @@ struct ContentView: View {
                     Button("Pick Other") {
                         vm.statusLine = "Opening folder picker..."
                         vm.addLog(SyncLogEntry(date: Date(), kind: .info, message: "Open folder picker requested."))
-                        showFolderPicker = true
+                        FolderPickerPresenter.shared.present(
+                            log: { message, isError in
+                                vm.statusLine = message
+                                vm.addLog(SyncLogEntry(date: Date(), kind: isError ? .error : .info, message: message))
+                            },
+                            onPick: { url in
+                                vm.addLog(SyncLogEntry(date: Date(), kind: .info, message: "Folder picker callback: 1 URL received."))
+                                vm.setLocalFolder(url: url)
+                            },
+                            onCancel: {
+                                vm.statusLine = "Folder picker cancelled."
+                                vm.addLog(SyncLogEntry(date: Date(), kind: .info, message: "Folder picker cancelled."))
+                            }
+                        )
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -164,30 +166,6 @@ struct ContentView: View {
         }
         .padding()
         .background(Color(.secondarySystemBackground))
-    }
-
-    private func handleFolderImport(_ result: Result<[URL], Error>) {
-        // Tutup pemilih dengan tegas.
-        showFolderPicker = false
-        switch result {
-        case .success(let urls):
-            vm.addLog(SyncLogEntry(date: Date(), kind: .info, message: "Folder picker callback: \(urls.count) URL(s) received."))
-            guard let url = urls.first else {
-                vm.statusLine = "Folder picker returned no URL."
-                vm.addLog(SyncLogEntry(date: Date(), kind: .error, message: "Folder picker callback with empty URL list."))
-                return
-            }
-            vm.setLocalFolder(url: url)
-        case .failure(let error):
-            let nsError = error as NSError
-            if nsError.code == NSUserCancelledError {
-                vm.statusLine = "Folder picker cancelled."
-                vm.addLog(SyncLogEntry(date: Date(), kind: .info, message: "Folder picker cancelled."))
-            } else {
-                vm.statusLine = "Folder picker failed."
-                vm.addLog(SyncLogEntry(date: Date(), kind: .error, message: "Folder picker failed: \(error.localizedDescription)"))
-            }
-        }
     }
 
     private var remoteFolderBinding: Binding<String> {
