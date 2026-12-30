@@ -181,7 +181,19 @@ final class SyncEngine {
                 let localURL = localRoot.appendingPathComponent(path, isDirectory: true)
                 let remotePath = (remoteRoot as NSString).appendingPathComponent(path)
 
+                // Nama sama tetapi satu folder dan satu fail: log dan langkau.
+                if let r, let l, r.isDirectory != l.isDirectory {
+                    appendLog("Name conflict: folder and file share name: \(path). Skipped.", kind: .conflict, result: &result, onLog: onLog)
+                    continue
+                }
+
                 if r?.isDirectory == true && l == nil {
+                    // Jangan tulis folder ke atas fail tempatan yang sudah wujud.
+                    if FileManager.default.fileExists(atPath: localURL.path) && !isLocalDirectory(at: localURL) {
+                        appendLog("Name conflict: local file has same name as remote folder: \(path). Skipped.", kind: .conflict, result: &result, onLog: onLog)
+                        continue
+                    }
+                    appendLog("Pulling folder: \(path)", result: &result, onLog: onLog)
                     try FileManager.default.createDirectory(at: localURL, withIntermediateDirectories: true)
                     let entry = SyncLogEntry(date: Date(), kind: .folder, message: "Created local folder: \(path)")
                     result.logs.append(entry); onLog(entry)
@@ -205,12 +217,28 @@ final class SyncEngine {
                 let localURL = localRoot.appendingPathComponent(path, isDirectory: false)
                 let remotePath = (remoteRoot as NSString).appendingPathComponent(path)
 
+                // Jangan sekali-kali tulis fail ke path yang ialah folder tempatan.
+                if isLocalDirectory(at: localURL) {
+                    appendLog("Name conflict: local folder has same name as remote file: \(path). Skipped.", kind: .conflict, result: &result, onLog: onLog)
+                    continue
+                }
+                // Jika ada fail tempatan pada laluan parent, langkau fail ini.
+                if hasLocalFileInParentPath(path) {
+                    appendLog("Name conflict: local parent path is a file: \(path). Skipped.", kind: .conflict, result: &result, onLog: onLog)
+                    continue
+                }
+
                 // Pastikan folder parent tempatan wujud.
                 let parentLocal = localURL.deletingLastPathComponent()
                 try FileManager.default.createDirectory(at: parentLocal, withIntermediateDirectories: true)
-                // Pastikan folder parent jauh wujud.
+                // Pastikan folder parent jauh wujud. Jika gagal, langkau fail ini.
                 let parentRemote = (remotePath as NSString).deletingLastPathComponent
-                try await sftp.ensureRemoteDirectory(path: parentRemote)
+                do {
+                    try await sftp.ensureRemoteDirectory(path: parentRemote)
+                } catch {
+                    appendLog("Name conflict: remote parent path is not a folder: \(path). Skipped.", kind: .conflict, result: &result, onLog: onLog)
+                    continue
+                }
 
                 let last = manifest[path]
 
@@ -239,12 +267,14 @@ final class SyncEngine {
                         // Simpan salinan jauh sebagai fail konflik di telefon (jangan timpa).
                         let conflictURL = localRoot.appendingPathComponent(conflictName, isDirectory: false)
                         try FileManager.default.createDirectory(at: conflictURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        logPullingFile(path, size: r.size, result: &result, onLog: onLog)
                         try await sftp.downloadFile(remotePath: remotePath, to: conflictURL)
                         let entry = SyncLogEntry(date: Date(), kind: .conflict, message: "Conflict: \(path) (kept both, PC copy saved as \(conflictName))")
                         result.logs.append(entry); onLog(entry)
                         // Jangan kemas kini manifest untuk path ini; tunggu pilihan pengguna.
                     } else if remoteChanged {
                         // PC lebih baru: tarik.
+                        logPullingFile(path, size: r.size, result: &result, onLog: onLog)
                         try await sftp.downloadFile(remotePath: remotePath, to: localURL)
                         setLocalMTime(localURL, to: r.modifiedAt)
                         let entry = SyncLogEntry(date: Date(), kind: .pulled, message: "Pulled: \(path)")
@@ -261,6 +291,7 @@ final class SyncEngine {
                         let decision = decideByMTime(local: l, remote: r)
                         switch decision {
                         case .pull:
+                            logPullingFile(path, size: r.size, result: &result, onLog: onLog)
                             try await sftp.downloadFile(remotePath: remotePath, to: localURL)
                             setLocalMTime(localURL, to: r.modifiedAt)
                             let entry = SyncLogEntry(date: Date(), kind: .pulled, message: "Pulled (newer on PC): \(path)")
@@ -295,6 +326,7 @@ final class SyncEngine {
                         // Fail wujud dalam manifest lepas.
                         if hasChanged(meta: r, record: last) {
                             // Fail berubah di PC: jangan padam. Tarik balik ke telefon.
+                            logPullingFile(path, size: r.size, result: &result, onLog: onLog)
                             try await sftp.downloadFile(remotePath: remotePath, to: localURL)
                             setLocalMTime(localURL, to: r.modifiedAt)
                             let entry = SyncLogEntry(date: Date(), kind: .pulled, message: "Pulled (changed on PC, not deleted): \(path)")
@@ -309,6 +341,7 @@ final class SyncEngine {
                         }
                     } else {
                         // Fail baru di PC: tarik.
+                        logPullingFile(path, size: r.size, result: &result, onLog: onLog)
                         try await sftp.downloadFile(remotePath: remotePath, to: localURL)
                         setLocalMTime(localURL, to: r.modifiedAt)
                         let entry = SyncLogEntry(date: Date(), kind: .pulled, message: "Pulled (new): \(path)")
@@ -402,6 +435,8 @@ final class SyncEngine {
                     try? FileManager.default.removeItem(at: localURL)
                     try FileManager.default.moveItem(at: conflictURL, to: localURL)
                 } else {
+                    let remoteAttrs = try? await sftp.getAttributes(path: remotePath)
+                    onLog(SyncLogEntry(date: Date(), kind: .info, message: "Pulling file: \(conflict.relativePath) (\(remoteAttrs?.size ?? 0) bytes)"))
                     try await sftp.downloadFile(remotePath: remotePath, to: localURL)
                 }
                 if let remote = try? await sftp.getAttributes(path: remotePath) {
@@ -469,6 +504,41 @@ final class SyncEngine {
             }
         }
         return true
+    }
+
+    // MARK: - Log bantuan
+
+    private func appendLog(_ message: String, kind: SyncLogEntry.Kind = .info, result: inout SyncResult, onLog: (SyncLogEntry) -> Void) {
+        let entry = SyncLogEntry(date: Date(), kind: kind, message: message)
+        result.logs.append(entry)
+        onLog(entry)
+    }
+
+    private func logPullingFile(_ path: String, size: Int64, result: inout SyncResult, onLog: (SyncLogEntry) -> Void) {
+        appendLog("Pulling file: \(path) (\(size) bytes)", result: &result, onLog: onLog)
+    }
+
+    private func isLocalDirectory(at url: URL) -> Bool {
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) {
+            return isDir.boolValue
+        }
+        return false
+    }
+
+    // Semak laluan parent tempatan: pulang true jika ada fail (bukan folder) di situ.
+    private func hasLocalFileInParentPath(_ relativePath: String) -> Bool {
+        let comps = relativePath.split(separator: "/")
+        guard comps.count > 1 else { return false }
+        var url = localRoot
+        for comp in comps.dropLast() {
+            url = url.appendingPathComponent(String(comp), isDirectory: true)
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue {
+                return true
+            }
+        }
+        return false
     }
 
     // MARK: - Compare

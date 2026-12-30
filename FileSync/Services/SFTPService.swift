@@ -158,7 +158,8 @@ final class SFTPService: RemoteFileService {
             if fileType != 0 { return false }
         }
         // Sandaran: format longname seperti "ls -l", huruf pertama 'd' untuk folder.
-        if let first = longname.first {
+        let trimmed = longname.trimmingCharacters(in: .whitespaces)
+        if let first = trimmed.first {
             return first == "d"
         }
         return false
@@ -181,7 +182,8 @@ final class SFTPService: RemoteFileService {
             do {
                 let attrs = try await sftp.getAttributes(at: current)
                 if isDirectory(attributes: attrs) { continue }
-                if attrs.permissions == nil {
+                let typeBits = (attrs.permissions ?? 0) & 0o170000
+                if typeBits == 0 {
                     // Jenis tidak diketahui; anggap folder sedia ada.
                     continue
                 }

@@ -381,10 +381,21 @@ final class SyncViewModel: ObservableObject {
 
     func resolveLocalFolderURL() -> URL? {
         // Folder dalam sandbox (root atau subfolder) tidak perlu bookmark.
-        let docs = appDocumentsURL
+        // Ambil URL Documents semasa setiap kali supaya path container sentiasa betul.
+        let docs = appDocumentsURL.standardizedFileURL
         if let sandboxURL = SandboxFolder.resolveSandboxFolder(path: settings.localFolderPath, documentsRoot: docs) {
-            addLog(SyncLogEntry(date: Date(), kind: .info, message: "Using sandbox folder: \(sandboxURL.path)"))
-            return sandboxURL
+            let target = sandboxURL.standardizedFileURL.path
+            let root = docs.path
+            let fresh: URL
+            if target == root {
+                fresh = docs
+            } else {
+                let prefix = root.hasSuffix("/") ? root : root + "/"
+                let rel = target.hasPrefix(prefix) ? String(target.dropFirst(prefix.count)) : sandboxURL.lastPathComponent
+                fresh = docs.appendingPathComponent(rel, isDirectory: true)
+            }
+            addLog(SyncLogEntry(date: Date(), kind: .info, message: "Using sandbox folder: \(fresh.path)"))
+            return fresh
         }
 
         if let bookmark = settings.localFolderBookmark {
