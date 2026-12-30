@@ -1,23 +1,20 @@
 import Foundation
 
 // Simpan tetapan biasa (bukan rahsia) dalam UserDefaults.
-final class SettingsStore: ObservableObject {
-    @Published var settings: SyncSettings {
-        didSet { save() }
-    }
-
+// SyncViewModel pegang salinan @Published sendiri supaya perubahan tetapan
+// terus mengemas kini paparan.
+final class SettingsStore {
     private let key = "filesync.settings.v1"
 
-    init() {
+    func load() -> SyncSettings {
         if let data = UserDefaults.standard.data(forKey: key),
            let decoded = try? JSONDecoder().decode(SyncSettings.self, from: data) {
-            self.settings = decoded
-        } else {
-            self.settings = SyncSettings()
+            return decoded
         }
+        return SyncSettings()
     }
 
-    private func save() {
+    func save(_ settings: SyncSettings) {
         guard let data = try? JSONEncoder().encode(settings) else { return }
         UserDefaults.standard.set(data, forKey: key)
     }

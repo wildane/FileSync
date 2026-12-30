@@ -8,8 +8,7 @@ struct ContentView: View {
     @State private var showFolderPicker = false
 
     init() {
-        let store = SettingsStore()
-        _vm = StateObject(wrappedValue: SyncViewModel(settingsStore: store))
+        _vm = StateObject(wrappedValue: SyncViewModel())
     }
 
     var body: some View {
@@ -21,14 +20,14 @@ struct ContentView: View {
             }
             .navigationTitle("FileSync")
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .navigationBarLeading) {
                     Button {
                         showSettings = true
                     } label: {
                         Label("Settings", systemImage: "gearshape")
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
                         vm.clearLog()
                     } label: {
@@ -74,7 +73,7 @@ struct ContentView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 HStack {
-                    Text(vm.settingsStore.settings.localFolderName.isEmpty ? "Not selected" : vm.settingsStore.settings.localFolderName)
+                    Text(vm.settings.localFolderName.isEmpty ? "Not selected" : vm.settings.localFolderName)
                         .font(.subheadline)
                         .lineLimit(1)
                     Spacer()
@@ -93,7 +92,7 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
                 HStack {
                     if vm.remoteFolders.isEmpty {
-                        Text(vm.settingsStore.settings.remoteFolderPath.isEmpty ? "No folder loaded" : vm.settingsStore.settings.remoteFolderPath)
+                        Text(vm.settings.remoteFolderPath.isEmpty ? "No folder loaded" : vm.settings.remoteFolderPath)
                             .font(.subheadline)
                             .lineLimit(1)
                     } else {
@@ -112,7 +111,7 @@ struct ContentView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .disabled(vm.isBusy || vm.settingsStore.settings.host.isEmpty)
+                    .disabled(vm.isBusy || vm.settings.host.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
 
@@ -150,8 +149,8 @@ struct ContentView: View {
 
     private var remoteFolderBinding: Binding<String> {
         Binding(
-            get: { vm.settingsStore.settings.remoteFolderPath },
-            set: { vm.settingsStore.settings.remoteFolderPath = $0 }
+            get: { vm.settings.remoteFolderPath },
+            set: { vm.settings.remoteFolderPath = $0 }
         )
     }
 
@@ -165,9 +164,9 @@ struct ContentView: View {
     }
 
     private var setupHint: String {
-        let s = vm.settingsStore.settings
-        if s.host.isEmpty { return "Set PC host in Settings." }
-        if !SSHKeyManager.hasKey() && !vm.hasPassword() { return "Generate an SSH key in Settings." }
+        let s = vm.settings
+        if s.host.trimmingCharacters(in: .whitespaces).isEmpty { return "Set PC host in Settings." }
+        if !SSHKeyManager.hasKey() && !(s.usePassword && vm.hasPassword()) { return "Generate an SSH key in Settings." }
         if s.remoteFolderPath.isEmpty { return "Load and select a remote folder." }
         if s.localFolderBookmark == nil { return "Choose a local folder." }
         return "Complete setup to start sync."

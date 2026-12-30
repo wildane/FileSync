@@ -1,12 +1,13 @@
 import Foundation
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
 // View model utama. Pegang state UI dan jalankan sync.
 @MainActor
 final class SyncViewModel: ObservableObject {
-    @Published var settingsStore: SettingsStore
+    @Published var settings: SyncSettings {
+        didSet { store.save(settings) }
+    }
     @Published var phase: SyncPhase = .idle
     @Published var logs: [SyncLogEntry] = []
     @Published var remoteFolders: [String] = []
@@ -21,18 +22,21 @@ final class SyncViewModel: ObservableObject {
     // Untuk paparan kunci awam.
     @Published var publicKey: String = ""
 
-    init(settingsStore: SettingsStore) {
-        self.settingsStore = settingsStore
+    private let store: SettingsStore
+
+    init(settingsStore: SettingsStore = SettingsStore()) {
+        self.store = settingsStore
+        self.settings = settingsStore.load()
         self.publicKey = SSHKeyManager.publicKeyString() ?? ""
     }
 
     var canSync: Bool {
-        let s = settingsStore.settings
+        let s = settings
         return !s.host.trimmingCharacters(in: .whitespaces).isEmpty
             && !s.username.trimmingCharacters(in: .whitespaces).isEmpty
             && !s.remoteFolderPath.isEmpty
             && s.localFolderBookmark != nil
-            && (SSHKeyManager.hasKey() || hasPassword())
+            && (SSHKeyManager.hasKey() || (s.usePassword && hasPassword()))
     }
 
     func hasPassword() -> Bool {
@@ -83,9 +87,13 @@ final class SyncViewModel: ObservableObject {
 
     // Baca senarai folder kongsi dari PC.
     func loadRemoteFolders() async {
-        let s = settingsStore.settings
-        guard !s.host.isEmpty else {
+        let s = settings
+        guard !s.host.trimmingCharacters(in: .whitespaces).isEmpty else {
             addLog(SyncLogEntry(date: Date(), kind: .error, message: "Set the PC host first."))
+            return
+        }
+        guard !s.username.trimmingCharacters(in: .whitespaces).isEmpty else {
+            addLog(SyncLogEntry(date: Date(), kind: .error, message: "Set the PC username first."))
             return
         }
         isBusy = true
@@ -97,15 +105,16 @@ final class SyncViewModel: ObservableObject {
                 host: s.host,
                 port: s.port,
                 username: s.username,
-                password: settingsStore.settings.usePassword ? loadPassword() : nil
+                password: s.usePassword ? loadPassword() : nil
             )
             let list = try await service.readShareList(username: s.username)
-            try await service.close()
+            await service.close()
             remoteFolders = list
             statusLine = "Found \(list.count) shared folder(s)."
             addLog(SyncLogEntry(date: Date(), kind: .info, message: "Loaded \(list.count) shared folder(s) from PC."))
             phase = .idle
         } catch {
+            await service.close()
             statusLine = "Failed to read share list."
             addLog(SyncLogEntry(date: Date(), kind: .error, message: "Read share list failed: \(error.localizedDescription)"))
             phase = .failed(error.localizedDescription)
@@ -115,7 +124,7 @@ final class SyncViewModel: ObservableObject {
 
     // Jalankan sync.
     func syncNow() async {
-        let s = settingsStore.settings
+        let s = settings
         guard canSync else {
             addLog(SyncLogEntry(date: Date(), kind: .error, message: "Settings are not complete."))
             return
@@ -141,7 +150,7 @@ final class SyncViewModel: ObservableObject {
                 host: s.host,
                 port: s.port,
                 username: s.username,
-                password: settingsStore.settings.usePassword ? loadPassword() : nil
+                password: s.usePassword ? loadPassword() : nil
             )
 
             phase = .comparing
@@ -163,10 +172,7 @@ final class SyncViewModel: ObservableObject {
                 }
             )
 
-            // Tambah log yang belum ditambah (jika callback tidak sempat).
-            // Log sudah ditambah melalui callback; elak duplikasi.
-
-            try await service.close()
+            await service.close()
 
             conflicts = result.conflicts
             conflictResolutions = Dictionary(uniqueKeysWithValues: result.conflicts.map { ($0.id, ConflictResolution.keepBoth) })
@@ -182,7 +188,7 @@ final class SyncViewModel: ObservableObject {
                 showConflictSheet = true
             }
         } catch {
-            try? await service.close()
+            await service.close()
             phase = .failed(error.localizedDescription)
             statusLine = "Sync failed."
             addLog(SyncLogEntry(date: Date(), kind: .error, message: "Sync failed: \(error.localizedDescription)"))
@@ -193,7 +199,11 @@ final class SyncViewModel: ObservableObject {
 
     // Selesaikan konflik selepas pengguna pilih.
     func applyConflictResolutions() async {
-        let s = settingsStore.settings
+        let s = settings
+        guard canSync else {
+            addLog(SyncLogEntry(date: Date(), kind: .error, message: "Settings are not complete."))
+            return
+        }
         guard let localURL = resolveLocalFolderURL() else {
             addLog(SyncLogEntry(date: Date(), kind: .error, message: "Local folder is not accessible."))
             return
@@ -211,7 +221,7 @@ final class SyncViewModel: ObservableObject {
                 host: s.host,
                 port: s.port,
                 username: s.username,
-                password: settingsStore.settings.usePassword ? loadPassword() : nil
+                password: s.usePassword ? loadPassword() : nil
             )
             let engine = SyncEngine(
                 sftp: service,
@@ -224,14 +234,14 @@ final class SyncViewModel: ObservableObject {
             try await engine.resolveConflicts(currentConflicts, resolutions: choices) { [weak self] entry in
                 Task { @MainActor in self?.addLog(entry) }
             }
-            try await service.close()
+            await service.close()
             conflicts.removeAll()
             conflictResolutions.removeAll()
             showConflictSheet = false
             statusLine = "Conflicts resolved."
             addLog(SyncLogEntry(date: Date(), kind: .info, message: "Conflict choices applied."))
         } catch {
-            try? await service.close()
+            await service.close()
             statusLine = "Failed to apply conflict choices."
             addLog(SyncLogEntry(date: Date(), kind: .error, message: "Apply conflicts failed: \(error.localizedDescription)"))
         }
@@ -244,8 +254,8 @@ final class SyncViewModel: ObservableObject {
         defer { if didStart { url.stopAccessingSecurityScopedResource() } }
         do {
             let bookmark = try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
-            settingsStore.settings.localFolderBookmark = bookmark
-            settingsStore.settings.localFolderName = url.lastPathComponent
+            settings.localFolderBookmark = bookmark
+            settings.localFolderName = url.lastPathComponent
             addLog(SyncLogEntry(date: Date(), kind: .info, message: "Local folder set: \(url.lastPathComponent)"))
         } catch {
             addLog(SyncLogEntry(date: Date(), kind: .error, message: "Failed to save folder access: \(error.localizedDescription)"))
@@ -253,7 +263,7 @@ final class SyncViewModel: ObservableObject {
     }
 
     func resolveLocalFolderURL() -> URL? {
-        guard let bookmark = settingsStore.settings.localFolderBookmark else { return nil }
+        guard let bookmark = settings.localFolderBookmark else { return nil }
         var stale = false
         guard let url = try? URL(resolvingBookmarkData: bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &stale) else {
             return nil
@@ -263,7 +273,7 @@ final class SyncViewModel: ObservableObject {
             let didStart = url.startAccessingSecurityScopedResource()
             defer { if didStart { url.stopAccessingSecurityScopedResource() } }
             if let newData = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
-                settingsStore.settings.localFolderBookmark = newData
+                settings.localFolderBookmark = newData
             }
         }
         return url

@@ -19,6 +19,7 @@ struct FolderPicker: UIViewControllerRepresentable {
         Coordinator(onPick: onPick)
     }
 
+    @MainActor
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
         let onPick: (URL) -> Void
 

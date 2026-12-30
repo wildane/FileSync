@@ -64,7 +64,7 @@ struct SettingsView: View {
 
                 Section {
                     Toggle("Use password (optional)", isOn: binding(\.usePassword))
-                    if vm.settingsStore.settings.usePassword {
+                    if vm.settings.usePassword {
                         SecureField("SSH password", text: $password)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -95,13 +95,16 @@ struct SettingsView: View {
                 password = vm.loadPassword()
                 vm.ensureKeyExists()
             }
+            .onDisappear {
+                vm.savePassword(password)
+            }
         }
     }
 
     private func binding<T>(_ keyPath: WritableKeyPath<SyncSettings, T>) -> Binding<T> {
         Binding(
-            get: { vm.settingsStore.settings[keyPath: keyPath] },
-            set: { vm.settingsStore.settings[keyPath: keyPath] = $0 }
+            get: { vm.settings[keyPath: keyPath] },
+            set: { vm.settings[keyPath: keyPath] = $0 }
         )
     }
 }

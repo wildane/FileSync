@@ -4,7 +4,7 @@ import Foundation
 // Logik: banding fail tempatan dan jauh ikut saiz + masa ubah.
 // Guna manifest sync lepas untuk kesan "dua-dua ubah".
 final class SyncEngine {
-    private let sftp: SFTPService
+    private let sftp: any RemoteFileService
     private let localRoot: URL
     private let remoteRoot: String
     private let manifestURL: URL
@@ -19,7 +19,7 @@ final class SyncEngine {
 
     typealias Manifest = [String: ManifestRecord]
 
-    init(sftp: SFTPService, localRoot: URL, remoteRoot: String, deviceName: String) {
+    init(sftp: any RemoteFileService, localRoot: URL, remoteRoot: String, deviceName: String) {
         self.sftp = sftp
         self.localRoot = localRoot
         self.remoteRoot = remoteRoot
@@ -43,13 +43,20 @@ final class SyncEngine {
         onProgress: @escaping (String) -> Void
     ) async throws -> SyncResult {
         var result = SyncResult()
-        var manifest = loadManifest()
+        let manifest = loadManifest()
         var newManifest: Manifest = [:]
 
         onProgress("Reading remote folder...")
         let remoteMetas = try await sftp.listRecursive(root: remoteRoot)
         onProgress("Reading local folder...")
         let localMetas = try listLocalRecursive(root: localRoot)
+
+        // Tolak path yang boleh keluar dari folder akar (path traversal).
+        for meta in remoteMetas + localMetas {
+            guard isSafeRelativePath(meta.relativePath) else {
+                throw SyncEngineError.invalidPath(meta.relativePath)
+            }
+        }
 
         let remoteMap = Dictionary(uniqueKeysWithValues: remoteMetas.map { ($0.relativePath, $0) })
         let localMap = Dictionary(uniqueKeysWithValues: localMetas.map { ($0.relativePath, $0) })
@@ -60,108 +67,63 @@ final class SyncEngine {
 
         // Urus folder dulu supaya parent wujud.
         let sorted = allPaths.sorted()
-        let folders = sorted.filter { (remoteMap[$0]?.isDirectory == true) || (localMap[$0]?.isDirectory == true) }
-        let files = sorted.filter { !folders.contains($0) }
+        let folderPaths = Set(sorted.filter { (remoteMap[$0]?.isDirectory == true) || (localMap[$0]?.isDirectory == true) })
+        let folders = sorted.filter { folderPaths.contains($0) }
+        let files = sorted.filter { !folderPaths.contains($0) }
 
-        // Cipta folder yang belum ada.
-        for path in folders {
-            let r = remoteMap[path]
-            let l = localMap[path]
-            let localURL = localRoot.appendingPathComponent(path, isDirectory: true)
-            let remotePath = (remoteRoot as NSString).appendingPathComponent(path)
+        do {
+            // Cipta folder yang belum ada.
+            for path in folders {
+                let r = remoteMap[path]
+                let l = localMap[path]
+                let localURL = localRoot.appendingPathComponent(path, isDirectory: true)
+                let remotePath = (remoteRoot as NSString).appendingPathComponent(path)
 
-            if r?.isDirectory == true && l == nil {
-                try FileManager.default.createDirectory(at: localURL, withIntermediateDirectories: true)
-                let entry = SyncLogEntry(date: Date(), kind: .folder, message: "Created local folder: \(path)")
-                result.logs.append(entry); onLog(entry)
-            } else if l?.isDirectory == true && r == nil {
-                try await sftp.ensureRemoteDirectory(path: remotePath)
-                let entry = SyncLogEntry(date: Date(), kind: .folder, message: "Created remote folder: \(path)")
-                result.logs.append(entry); onLog(entry)
+                if r?.isDirectory == true && l == nil {
+                    try FileManager.default.createDirectory(at: localURL, withIntermediateDirectories: true)
+                    let entry = SyncLogEntry(date: Date(), kind: .folder, message: "Created local folder: \(path)")
+                    result.logs.append(entry); onLog(entry)
+                } else if l?.isDirectory == true && r == nil {
+                    try await sftp.ensureRemoteDirectory(path: remotePath)
+                    let entry = SyncLogEntry(date: Date(), kind: .folder, message: "Created remote folder: \(path)")
+                    result.logs.append(entry); onLog(entry)
+                }
+                // Rekod folder dalam manifest.
+                newManifest[path] = ManifestRecord(size: 0, mtime: nil, isDirectory: true)
             }
-            // Rekod folder dalam manifest.
-            newManifest[path] = ManifestRecord(size: 0, mtime: nil, isDirectory: true)
-        }
 
-        // Proses fail.
-        for path in files {
-            let r = remoteMap[path]
-            let l = localMap[path]
+            // Proses fail.
+            for path in files {
+                let r = remoteMap[path]
+                let l = localMap[path]
 
-            // Abaikan jika salah satu sisi ialah folder (jarang, tapi selamat).
-            if r?.isDirectory == true || l?.isDirectory == true { continue }
+                // Abaikan jika salah satu sisi ialah folder (jarang, tapi selamat).
+                if r?.isDirectory == true || l?.isDirectory == true { continue }
 
-            let localURL = localRoot.appendingPathComponent(path, isDirectory: false)
-            let remotePath = (remoteRoot as NSString).appendingPathComponent(path)
+                let localURL = localRoot.appendingPathComponent(path, isDirectory: false)
+                let remotePath = (remoteRoot as NSString).appendingPathComponent(path)
 
-            // Pastikan folder parent tempatan wujud.
-            let parentLocal = localURL.deletingLastPathComponent()
-            try FileManager.default.createDirectory(at: parentLocal, withIntermediateDirectories: true)
-            // Pastikan folder parent jauh wujud.
-            let parentRemote = (remotePath as NSString).deletingLastPathComponent
-            try await sftp.ensureRemoteDirectory(path: parentRemote)
+                // Pastikan folder parent tempatan wujud.
+                let parentLocal = localURL.deletingLastPathComponent()
+                try FileManager.default.createDirectory(at: parentLocal, withIntermediateDirectories: true)
+                // Pastikan folder parent jauh wujud.
+                let parentRemote = (remotePath as NSString).deletingLastPathComponent
+                try await sftp.ensureRemoteDirectory(path: parentRemote)
 
-            let last = manifest[path]
+                let last = manifest[path]
 
-            if let l, let r {
-                // Kedua-dua wujud.
-                let localChanged = hasChanged(meta: l, record: last)
-                let remoteChanged = hasChanged(meta: r, record: last)
-                let sameNow = isSame(l, r)
+                if let l, let r {
+                    // Kedua-dua wujud.
+                    let localChanged = hasChanged(meta: l, record: last)
+                    let remoteChanged = hasChanged(meta: r, record: last)
+                    let sameNow = isSame(l, r)
 
-                if sameNow {
-                    let entry = SyncLogEntry(date: Date(), kind: .skipped, message: "Same: \(path)")
-                    result.logs.append(entry); onLog(entry)
-                    newManifest[path] = record(from: r)
-                } else if localChanged && remoteChanged {
-                    // Dua-dua ubah: konflik.
-                    let conflictName = makeConflictName(for: path)
-                    let conflict = ConflictItem(
-                        relativePath: path,
-                        localSize: l.size,
-                        remoteSize: r.size,
-                        localModifiedAt: l.modifiedAt,
-                        remoteModifiedAt: r.modifiedAt,
-                        conflictName: conflictName
-                    )
-                    result.conflicts.append(conflict)
-                    // Simpan salinan jauh sebagai fail konflik di telefon (jangan timpa).
-                    let conflictURL = localRoot.appendingPathComponent(conflictName, isDirectory: false)
-                    try FileManager.default.createDirectory(at: conflictURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try await sftp.downloadFile(remotePath: remotePath, to: conflictURL)
-                    let entry = SyncLogEntry(date: Date(), kind: .conflict, message: "Conflict: \(path) (kept both, PC copy saved as \(conflictName))")
-                    result.logs.append(entry); onLog(entry)
-                    // Jangan kemas kini manifest untuk path ini; tunggu pilihan pengguna.
-                } else if remoteChanged {
-                    // PC lebih baru: tarik.
-                    try await sftp.downloadFile(remotePath: remotePath, to: localURL)
-                    setLocalMTime(localURL, to: r.modifiedAt)
-                    let entry = SyncLogEntry(date: Date(), kind: .pulled, message: "Pulled: \(path)")
-                    result.logs.append(entry); onLog(entry)
-                    newManifest[path] = record(from: r)
-                } else if localChanged {
-                    // Telefon lebih baru: hantar.
-                    try await sftp.uploadFile(localURL: localURL, to: remotePath)
-                    let entry = SyncLogEntry(date: Date(), kind: .pushed, message: "Pushed: \(path)")
-                    result.logs.append(entry); onLog(entry)
-                    newManifest[path] = record(from: l)
-                } else {
-                    // Tiada rekod lama, tapi kandungan berbeza.
-                    // Anggap fail lebih baru menang (ikut mtime). Jika tiada mtime, anggap konflik.
-                    let decision = decideByMTime(local: l, remote: r)
-                    switch decision {
-                    case .pull:
-                        try await sftp.downloadFile(remotePath: remotePath, to: localURL)
-                        setLocalMTime(localURL, to: r.modifiedAt)
-                        let entry = SyncLogEntry(date: Date(), kind: .pulled, message: "Pulled (newer on PC): \(path)")
+                    if sameNow {
+                        let entry = SyncLogEntry(date: Date(), kind: .skipped, message: "Same: \(path)")
                         result.logs.append(entry); onLog(entry)
                         newManifest[path] = record(from: r)
-                    case .push:
-                        try await sftp.uploadFile(localURL: localURL, to: remotePath)
-                        let entry = SyncLogEntry(date: Date(), kind: .pushed, message: "Pushed (newer on iPhone): \(path)")
-                        result.logs.append(entry); onLog(entry)
-                        newManifest[path] = record(from: l)
-                    case .conflict:
+                    } else if localChanged && remoteChanged {
+                        // Dua-dua ubah: konflik.
                         let conflictName = makeConflictName(for: path)
                         let conflict = ConflictItem(
                             relativePath: path,
@@ -172,38 +134,86 @@ final class SyncEngine {
                             conflictName: conflictName
                         )
                         result.conflicts.append(conflict)
+                        // Simpan salinan jauh sebagai fail konflik di telefon (jangan timpa).
                         let conflictURL = localRoot.appendingPathComponent(conflictName, isDirectory: false)
+                        try FileManager.default.createDirectory(at: conflictURL.deletingLastPathComponent(), withIntermediateDirectories: true)
                         try await sftp.downloadFile(remotePath: remotePath, to: conflictURL)
                         let entry = SyncLogEntry(date: Date(), kind: .conflict, message: "Conflict: \(path) (kept both, PC copy saved as \(conflictName))")
                         result.logs.append(entry); onLog(entry)
-                        // Tiada rekod manifest.
+                        // Jangan kemas kini manifest untuk path ini; tunggu pilihan pengguna.
+                    } else if remoteChanged {
+                        // PC lebih baru: tarik.
+                        try await sftp.downloadFile(remotePath: remotePath, to: localURL)
+                        setLocalMTime(localURL, to: r.modifiedAt)
+                        let entry = SyncLogEntry(date: Date(), kind: .pulled, message: "Pulled: \(path)")
+                        result.logs.append(entry); onLog(entry)
+                        newManifest[path] = record(from: r)
+                    } else if localChanged {
+                        // Telefon lebih baru: hantar.
+                        try await uploadAndRecord(localURL: localURL, localMeta: l, remotePath: remotePath, into: &newManifest, path: path)
+                        let entry = SyncLogEntry(date: Date(), kind: .pushed, message: "Pushed: \(path)")
+                        result.logs.append(entry); onLog(entry)
+                    } else {
+                        // Tiada rekod lama, tapi kandungan berbeza.
+                        // Anggap fail lebih baru menang (ikut mtime). Jika tiada mtime, anggap konflik.
+                        let decision = decideByMTime(local: l, remote: r)
+                        switch decision {
+                        case .pull:
+                            try await sftp.downloadFile(remotePath: remotePath, to: localURL)
+                            setLocalMTime(localURL, to: r.modifiedAt)
+                            let entry = SyncLogEntry(date: Date(), kind: .pulled, message: "Pulled (newer on PC): \(path)")
+                            result.logs.append(entry); onLog(entry)
+                            newManifest[path] = record(from: r)
+                        case .push:
+                            try await uploadAndRecord(localURL: localURL, localMeta: l, remotePath: remotePath, into: &newManifest, path: path)
+                            let entry = SyncLogEntry(date: Date(), kind: .pushed, message: "Pushed (newer on iPhone): \(path)")
+                            result.logs.append(entry); onLog(entry)
+                        case .conflict:
+                            let conflictName = makeConflictName(for: path)
+                            let conflict = ConflictItem(
+                                relativePath: path,
+                                localSize: l.size,
+                                remoteSize: r.size,
+                                localModifiedAt: l.modifiedAt,
+                                remoteModifiedAt: r.modifiedAt,
+                                conflictName: conflictName
+                            )
+                            result.conflicts.append(conflict)
+                            let conflictURL = localRoot.appendingPathComponent(conflictName, isDirectory: false)
+                            try FileManager.default.createDirectory(at: conflictURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                            try await sftp.downloadFile(remotePath: remotePath, to: conflictURL)
+                            let entry = SyncLogEntry(date: Date(), kind: .conflict, message: "Conflict: \(path) (kept both, PC copy saved as \(conflictName))")
+                            result.logs.append(entry); onLog(entry)
+                            // Tiada rekod manifest.
+                        }
+                    }
+                } else if let r, l == nil {
+                    // Hanya ada di PC: tarik.
+                    try await sftp.downloadFile(remotePath: remotePath, to: localURL)
+                    setLocalMTime(localURL, to: r.modifiedAt)
+                    let entry = SyncLogEntry(date: Date(), kind: .pulled, message: "Pulled (new): \(path)")
+                    result.logs.append(entry); onLog(entry)
+                    newManifest[path] = record(from: r)
+                } else if let l, r == nil {
+                    // Hanya ada di telefon.
+                    if let last, !last.isDirectory {
+                        // Dulu ada, sekarang hilang di PC: ikut polisi selamat, jangan padam.
+                        // Hantar semula supaya tiada kehilangan data.
+                        try await uploadAndRecord(localURL: localURL, localMeta: l, remotePath: remotePath, into: &newManifest, path: path)
+                        let entry = SyncLogEntry(date: Date(), kind: .pushed, message: "Pushed (missing on PC): \(path)")
+                        result.logs.append(entry); onLog(entry)
+                    } else {
+                        // Fail baru di telefon: hantar.
+                        try await uploadAndRecord(localURL: localURL, localMeta: l, remotePath: remotePath, into: &newManifest, path: path)
+                        let entry = SyncLogEntry(date: Date(), kind: .pushed, message: "Pushed (new): \(path)")
+                        result.logs.append(entry); onLog(entry)
                     }
                 }
-            } else if let r, l == nil {
-                // Hanya ada di PC: tarik.
-                try await sftp.downloadFile(remotePath: remotePath, to: localURL)
-                setLocalMTime(localURL, to: r.modifiedAt)
-                let entry = SyncLogEntry(date: Date(), kind: .pulled, message: "Pulled (new): \(path)")
-                result.logs.append(entry); onLog(entry)
-                newManifest[path] = record(from: r)
-            } else if let l, r == nil {
-                // Hanya ada di telefon.
-                if let last, !last.isDirectory {
-                    // Dulu ada, sekarang hilang di PC: ikut polisi selamat, jangan padam.
-                    // Hantar semula? Lebih selamat: anggap fail tempatan masih diperlukan.
-                    // Kita pilih hantar semula supaya tiada kehilangan data.
-                    try await sftp.uploadFile(localURL: localURL, to: remotePath)
-                    let entry = SyncLogEntry(date: Date(), kind: .pushed, message: "Pushed (missing on PC): \(path)")
-                    result.logs.append(entry); onLog(entry)
-                    newManifest[path] = record(from: l)
-                } else {
-                    // Fail baru di telefon: hantar.
-                    try await sftp.uploadFile(localURL: localURL, to: remotePath)
-                    let entry = SyncLogEntry(date: Date(), kind: .pushed, message: "Pushed (new): \(path)")
-                    result.logs.append(entry); onLog(entry)
-                    newManifest[path] = record(from: l)
-                }
             }
+        } catch {
+            // Simpan kemajuan manifest supaya fail yang sudah siap tidak berulang.
+            saveManifest(newManifest)
+            throw error
         }
 
         // Kekalkan rekod lama untuk path konflik (supaya next sync masih tahu).
@@ -221,39 +231,41 @@ final class SyncEngine {
     func resolveConflicts(_ conflicts: [ConflictItem], resolutions: [UUID: ConflictResolution], onLog: @escaping (SyncLogEntry) -> Void) async throws {
         var manifest = loadManifest()
         for conflict in conflicts {
+            guard isSafeRelativePath(conflict.relativePath) else {
+                throw SyncEngineError.invalidPath(conflict.relativePath)
+            }
+            guard isSafeRelativePath(conflict.conflictName) else {
+                throw SyncEngineError.invalidPath(conflict.conflictName)
+            }
             let choice = resolutions[conflict.id] ?? .keepBoth
             let localURL = localRoot.appendingPathComponent(conflict.relativePath, isDirectory: false)
             let remotePath = (remoteRoot as NSString).appendingPathComponent(conflict.relativePath)
             let conflictURL = localRoot.appendingPathComponent(conflict.conflictName, isDirectory: false)
+            let remoteConflict = (remoteRoot as NSString).appendingPathComponent(conflict.conflictName)
 
             switch choice {
             case .keepBoth:
                 // Salinan PC sudah disimpan sebagai fail konflik. Kekalkan kedua-dua.
-                // Muat naik versi tempatan sebagai nama asal juga? Versi tempatan masih di nama asal.
-                // Untuk elak konflik berulang, rekod manifest ikut versi tempatan semasa.
+                // Hantar versi tempatan ke PC sebagai nama asal.
                 if let attrs = try? localFileMeta(url: localURL, relativePath: conflict.relativePath) {
-                    // Hantar versi tempatan ke PC supaya kedua-dua ada versi "utama".
                     try await sftp.uploadFile(localURL: localURL, to: remotePath)
                     // Muat naik juga salinan konflik ke PC.
-                    let remoteConflict = (remoteRoot as NSString).appendingPathComponent(conflict.conflictName)
                     if FileManager.default.fileExists(atPath: conflictURL.path) {
                         try await sftp.uploadFile(localURL: conflictURL, to: remoteConflict)
                     }
-                    manifest[conflict.relativePath] = record(from: attrs)
+                    manifest[conflict.relativePath] = try await recordAfterUpload(localURL: localURL, localMeta: attrs, remotePath: remotePath)
                     onLog(SyncLogEntry(date: Date(), kind: .info, message: "Conflict kept both: \(conflict.relativePath)"))
                 }
             case .useLocal:
-                try await sftp.uploadFile(localURL: localURL, to: remotePath)
+                if let attrs = try? localFileMeta(url: localURL, relativePath: conflict.relativePath) {
+                    let rec = try await recordAfterUpload(localURL: localURL, localMeta: attrs, remotePath: remotePath)
+                    manifest[conflict.relativePath] = rec
+                } else {
+                    try await sftp.uploadFile(localURL: localURL, to: remotePath)
+                }
                 // Buang fail konflik tempatan jika ada.
                 try? FileManager.default.removeItem(at: conflictURL)
-                // Buang juga di PC jika sempat dimuat naik sebelum ini (best effort).
-                let remoteConflict = (remoteRoot as NSString).appendingPathComponent(conflict.conflictName)
-                // Tidak semua server SFTP benarkan remove; abaikan ralat.
-                // (Kita tidak panggil remove khusus untuk elak pergantungan API; fail konflik tidak bahaya.)
-                _ = remoteConflict
-                if let attrs = try? localFileMeta(url: localURL, relativePath: conflict.relativePath) {
-                    manifest[conflict.relativePath] = record(from: attrs)
-                }
+                // Fail konflik di PC (jika ada) dibiarkan; ia tidak bahaya.
                 onLog(SyncLogEntry(date: Date(), kind: .pushed, message: "Conflict resolved (iPhone): \(conflict.relativePath)"))
             case .useRemote:
                 // Guna salinan PC (yang sudah disimpan sebagai conflict file) atau muat turun semula.
@@ -263,7 +275,10 @@ final class SyncEngine {
                 } else {
                     try await sftp.downloadFile(remotePath: remotePath, to: localURL)
                 }
-                if let attrs = try? localFileMeta(url: localURL, relativePath: conflict.relativePath) {
+                if let remote = try? await sftp.getAttributes(path: remotePath) {
+                    setLocalMTime(localURL, to: remote.modifiedAt)
+                    manifest[conflict.relativePath] = record(from: remote)
+                } else if let attrs = try? localFileMeta(url: localURL, relativePath: conflict.relativePath) {
                     manifest[conflict.relativePath] = record(from: attrs)
                 }
                 onLog(SyncLogEntry(date: Date(), kind: .pulled, message: "Conflict resolved (PC): \(conflict.relativePath)"))
@@ -277,13 +292,14 @@ final class SyncEngine {
     private func listLocalRecursive(root: URL) throws -> [FileMeta] {
         var result: [FileMeta] = []
         let fm = FileManager.default
-        guard let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey], options: [], errorHandler: { _, _ in true }) else {
+        guard let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey], options: [], errorHandler: { _, _ in true }) else {
             return []
         }
         for case let url as URL in enumerator {
             let name = url.lastPathComponent
             if shouldIgnore(name: name) { continue }
-            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey])
+            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey])
+            if values?.isSymbolicLink == true { continue }
             let isDir = values?.isDirectory ?? false
             let rel = relativePath(from: root, to: url)
             if rel.isEmpty { continue }
@@ -305,12 +321,25 @@ final class SyncEngine {
     }
 
     private func relativePath(from root: URL, to url: URL) -> String {
-        let rootPath = root.standardizedFileURL.path
-        let filePath = url.standardizedFileURL.path
-        guard filePath.hasPrefix(rootPath) else { return url.lastPathComponent }
-        var rel = String(filePath.dropFirst(rootPath.count))
-        if rel.hasPrefix("/") { rel.removeFirst() }
-        return rel
+        let rootComponents = root.standardizedFileURL.pathComponents
+        let fileComponents = url.standardizedFileURL.pathComponents
+        guard fileComponents.count > rootComponents.count,
+              Array(fileComponents.prefix(rootComponents.count)) == rootComponents else {
+            return ""
+        }
+        return fileComponents.dropFirst(rootComponents.count).joined(separator: "/")
+    }
+
+    // Semak path relatif selamat: tiada "..", tiada "/" di awal, tiada komponen kosong.
+    private func isSafeRelativePath(_ path: String) -> Bool {
+        if path.isEmpty || path.hasPrefix("/") { return false }
+        let components = path.split(separator: "/", omittingEmptySubsequences: false)
+        for component in components {
+            if component.isEmpty || component == "." || component == ".." {
+                return false
+            }
+        }
+        return true
     }
 
     // MARK: - Compare
@@ -322,6 +351,7 @@ final class SyncEngine {
 
     private func hasChanged(meta: FileMeta, record: ManifestRecord?) -> Bool {
         guard let record else { return false }
+        if record.isDirectory != meta.isDirectory { return true }
         if meta.size != record.size { return true }
         let metaSec = meta.modifiedAt?.timeIntervalSince1970
         if let metaSec, let recSec = record.mtime {
@@ -354,6 +384,21 @@ final class SyncEngine {
 
     private func record(from meta: FileMeta) -> ManifestRecord {
         ManifestRecord(size: meta.size, mtime: meta.modifiedAt?.timeIntervalSince1970, isDirectory: meta.isDirectory)
+    }
+
+    // Hantar fail ke PC, kemudian samakan masa ubah tempatan dengan masa ubah
+    // fail jauh supaya sync seterusnya tidak mengulang muat naik/muat turun.
+    private func recordAfterUpload(localURL: URL, localMeta: FileMeta, remotePath: String) async throws -> ManifestRecord {
+        try await sftp.uploadFile(localURL: localURL, to: remotePath)
+        if let remote = try? await sftp.getAttributes(path: remotePath) {
+            setLocalMTime(localURL, to: remote.modifiedAt)
+            return record(from: remote)
+        }
+        return record(from: localMeta)
+    }
+
+    private func uploadAndRecord(localURL: URL, localMeta: FileMeta, remotePath: String, into manifest: inout Manifest, path: String) async throws {
+        manifest[path] = try await recordAfterUpload(localURL: localURL, localMeta: localMeta, remotePath: remotePath)
     }
 
     private func makeConflictName(for path: String) -> String {
@@ -397,5 +442,16 @@ final class SyncEngine {
     private func saveManifest(_ manifest: Manifest) {
         guard let data = try? JSONEncoder().encode(manifest) else { return }
         try? data.write(to: manifestURL, options: .atomic)
+    }
+}
+
+enum SyncEngineError: LocalizedError {
+    case invalidPath(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidPath(let path):
+            return "Invalid relative path: \(path)"
+        }
     }
 }

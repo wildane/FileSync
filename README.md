@@ -115,7 +115,7 @@ Nota: signing dengan Apple ID percuma biasanya perlu diperbaharui setiap 7 hari.
 ## Nota teknikal
 
 - Dependency SFTP: [Citadel](https://github.com/orlandos-nl/Citadel).
-- Kod SFTP ditulis untuk API Citadel 0.9.x (berasaskan SwiftNIO SSH). Jika API berubah, semak `FileSync/Services/SFTPService.swift` (bahagian `connect`, `listDirectory`, `openSFTP`).
+- Kod SFTP guna API Citadel 0.12.1 (berasaskan SwiftNIO SSH). Versi dipin tepat dalam projek Xcode. Jika API berubah, semak `FileSync/Services/SFTPService.swift` (bahagian `connect`, `listDirectory`, `openSFTP`).
 - Pengesanan konflik guna manifest sync tempatan (Application Support). Ini untuk kes "dua-dua ubah sejak sync lepas".
 - Sync tidak memadam fail secara automatik bila satu sisi hilang; ia memilih tindakan selamat (elak kehilangan data).
 

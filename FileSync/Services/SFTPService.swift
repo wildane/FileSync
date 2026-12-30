@@ -2,9 +2,18 @@ import Foundation
 import NIO
 import Citadel
 
-// Servis SFTP. Guna Citadel (SwiftNIO SSH).
-// Nota: kod ini ditulis untuk Citadel 0.9+ API. Semak README jika API berubah.
-final class SFTPService {
+// Bahagian jauh yang digunakan oleh SyncEngine.
+// Protokol ini membolehkan ujian logik dengan folder palsu tanpa rangkaian.
+protocol RemoteFileService: AnyObject {
+    func listRecursive(root: String) async throws -> [FileMeta]
+    func downloadFile(remotePath: String, to localURL: URL) async throws
+    func uploadFile(localURL: URL, to remotePath: String) async throws
+    func ensureRemoteDirectory(path: String) async throws
+    func getAttributes(path: String) async throws -> FileMeta
+}
+
+// Servis SFTP. Guna Citadel 0.12.1 (SwiftNIO SSH).
+final class SFTPService: RemoteFileService {
     private var client: SSHClient?
     private var sftp: SFTPClient?
 
@@ -17,6 +26,9 @@ final class SFTPService {
 
     // Sambung ke PC.
     func connect(host: String, port: Int, username: String, password: String?) async throws {
+        // Tutup sambungan lama jika ada supaya tiada kebocoran.
+        await close()
+
         let auth: SSHAuthenticationMethod
         if let key = SSHKeyManager.loadPrivateKey() {
             // Guna kunci Ed25519 (cara utama).
@@ -36,15 +48,29 @@ final class SFTPService {
             hostKeyValidator: .acceptAnything(),
             reconnect: .never
         )
-        self.client = sshClient
-        self.sftp = try await sshClient.openSFTP()
+        do {
+            let sftpClient = try await sshClient.openSFTP()
+            self.client = sshClient
+            self.sftp = sftpClient
+        } catch {
+            // Jangan tinggalkan sambungan SSH terbuka jika SFTP gagal dibuka.
+            try? await sshClient.close()
+            throw error
+        }
     }
 
-    func close() async throws {
-        try await sftp?.close()
-        try await client?.close()
+    // Tutup sambungan SFTP dan SSH. Kedua-duanya dicuba walaupun satu gagal.
+    func close() async {
+        let oldSFTP = sftp
+        let oldClient = client
         sftp = nil
         client = nil
+        if let oldSFTP {
+            try? await oldSFTP.close()
+        }
+        if let oldClient {
+            try? await oldClient.close()
+        }
     }
 
     // Baca senarai folder kongsi dari /home/<user>/.filesync/share.txt.
@@ -69,7 +95,9 @@ final class SFTPService {
         for batch in batches {
             for item in batch.components {
                 let name = item.filename
-                if name == "." || name == ".." { continue }
+                if name == "." || name == ".." || name.contains("/") { continue }
+                // Langkau symlink supaya tiada gelung atau fail yang bukan biasa.
+                if isSymbolicLink(attributes: item.attributes) { continue }
                 let isDir = isDirectory(attributes: item.attributes, longname: item.longname)
                 let size = Int64(item.attributes.size ?? 0)
                 let mtime = dateFrom(attributes: item.attributes)
@@ -129,6 +157,11 @@ final class SFTPService {
         return false
     }
 
+    private func isSymbolicLink(attributes: SFTPFileAttributes) -> Bool {
+        guard let perm = attributes.permissions else { return false }
+        return (perm & 0o170000) == 0o120000
+    }
+
     // Cipta folder jauh jika belum ada.
     func ensureRemoteDirectory(path: String) async throws {
         guard let sftp else { throw SFTPServiceError.notConnected }
@@ -173,25 +206,42 @@ final class SFTPService {
         let buffer = try await sftp.withFile(filePath: path, flags: .read) { file -> ByteBuffer in
             try await file.readAll()
         }
-        if let bytes = buffer.getBytes(at: buffer.readerIndex, length: buffer.readableBytes) {
-            return Data(bytes)
-        }
-        return Data()
+        return Data(buffer.readableBytesView)
     }
 
-    // Tulis Data ke fail jauh (ganti).
+    // Tulis Data ke fail jauh.
+    // Muat naik ke fail sementara dahulu, kemudian rename supaya fail lama
+    // tidak hilang jika sambungan putus semasa menulis.
     func writeFile(path: String, data: Data) async throws {
         guard let sftp else { throw SFTPServiceError.notConnected }
+        let tempPath = "\(path).filesync-tmp-\(UUID().uuidString.prefix(8))"
         var buffer = ByteBufferAllocator().buffer(capacity: data.count)
         buffer.writeBytes(data)
         // Salin ke pemalar supaya closure @Sendable tidak tangkap pemboleh ubah boleh ubah.
         let payload = buffer
-        // Buang fail lama jika ada, kemudian tulis baru.
-        if try await remoteFileExists(path: path) {
-            try? await sftp.remove(at: path)
+        do {
+            try await sftp.withFile(filePath: tempPath, flags: [.write, .create, .truncate]) { file in
+                try await file.write(payload)
+            }
+        } catch {
+            try? await sftp.remove(at: tempPath)
+            throw error
         }
-        try await sftp.withFile(filePath: path, flags: [.write, .create, .forceCreate]) { file in
-            try await file.write(payload)
+        do {
+            try await sftp.rename(at: tempPath, to: path)
+        } catch {
+            // Sesetengah pelayan tidak benarkan rename menimpa fail sedia ada.
+            guard (try? await remoteFileExists(path: path)) == true else {
+                try? await sftp.remove(at: tempPath)
+                throw error
+            }
+            do {
+                try await sftp.remove(at: path)
+                try await sftp.rename(at: tempPath, to: path)
+            } catch {
+                // Biarkan fail sementara di PC supaya data baharu tidak hilang.
+                throw error
+            }
         }
     }
 
