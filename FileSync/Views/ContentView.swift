@@ -147,6 +147,13 @@ struct ContentView: View {
                 }
             }
 
+            Button("Reset Sync Record") {
+                vm.resetSyncRecord()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(!vm.canResetSyncRecord)
+
             if !vm.canSync {
                 Text(setupHint)
                     .font(.caption)

@@ -39,6 +39,13 @@ final class SyncViewModel: ObservableObject {
             && (SSHKeyManager.hasKey() || (s.usePassword && hasPassword()))
     }
 
+    // Reset hanya perlu folder local dan folder remote dipilih.
+    var canResetSyncRecord: Bool {
+        let s = settings
+        let hasLocal = s.localFolderBookmark != nil || !(s.localFolderPath ?? "").isEmpty
+        return hasLocal && !s.remoteFolderPath.isEmpty
+    }
+
     func hasPassword() -> Bool {
         guard let data = KeychainService.load(.password) else { return false }
         return !data.isEmpty
@@ -306,6 +313,28 @@ final class SyncViewModel: ObservableObject {
         statusLine = "Local folder: \(name)"
         addLog(SyncLogEntry(date: Date(), kind: .info, message: "Local folder saved: \(url.path)"))
         return true
+    }
+
+    // Buang rekod sync (manifest) untuk pasangan folder semasa sahaja.
+    // Tiada fail di iPhone atau PC disentuh.
+    @discardableResult
+    func resetSyncRecord() -> Bool {
+        let remote = settings.remoteFolderPath
+        guard !remote.isEmpty else {
+            statusLine = "Select a remote folder first."
+            addLog(SyncLogEntry(date: Date(), kind: .error, message: "Reset failed: no remote folder selected."))
+            return false
+        }
+        guard let localURL = resolveLocalFolderURL() else {
+            statusLine = "Local folder is not accessible."
+            addLog(SyncLogEntry(date: Date(), kind: .error, message: "Reset failed: no local folder selected."))
+            return false
+        }
+        let removed = SyncEngine.resetManifest(localRoot: localURL, remoteRoot: remote)
+        statusLine = "Sync record reset for this folder pair."
+        addLog(SyncLogEntry(date: Date(), kind: .info, message: "Sync record reset for this folder pair."))
+        addLog(SyncLogEntry(date: Date(), kind: .info, message: removed ? "Removed old manifest file." : "No old manifest file found."))
+        return removed
     }
 
     func resolveLocalFolderURL() -> URL? {

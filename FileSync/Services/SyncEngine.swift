@@ -19,18 +19,78 @@ final class SyncEngine {
 
     typealias Manifest = [String: ManifestRecord]
 
-    init(sftp: any RemoteFileService, localRoot: URL, remoteRoot: String, deviceName: String) {
+    init(sftp: any RemoteFileService, localRoot: URL, remoteRoot: String, deviceName: String, manifestDirectory: URL? = nil) {
         self.sftp = sftp
         self.localRoot = localRoot
         self.remoteRoot = remoteRoot
         self.deviceName = deviceName
-        // Simpan manifest dalam Application Support.
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let dir = appSupport.appendingPathComponent("FileSync", isDirectory: true)
+        // Simpan manifest dalam Application Support (atau folder ujian).
+        let dir: URL
+        if let manifestDirectory {
+            dir = manifestDirectory
+        } else {
+            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            dir = appSupport.appendingPathComponent("FileSync", isDirectory: true)
+        }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        // Satu manifest per folder jauh (nama selamat).
-        let safe = remoteRoot.replacingOccurrences(of: "/", with: "_")
-        self.manifestURL = dir.appendingPathComponent("manifest_\(safe).json")
+        // Satu manifest per pasangan folder (local + remote).
+        self.manifestURL = Self.manifestFileURL(localRoot: localRoot, remoteRoot: remoteRoot, directory: dir)
+    }
+
+    // MARK: - Manifest lokasi
+
+    // Folder Application Support/FileSync untuk manifest.
+    static func defaultManifestDirectory() -> URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        return appSupport.appendingPathComponent("FileSync", isDirectory: true)
+    }
+
+    // Nama fail manifest ikut PASANGAN folder: path local + path remote.
+    // Setiap pasangan mula dengan rekod sendiri. Tukar salah satu folder = pasangan baru.
+    static func manifestFileURL(localRoot: URL, remoteRoot: String, directory: URL? = nil) -> URL {
+        let dir = directory ?? defaultManifestDirectory()
+        let localPath = localRoot.standardizedFileURL.path
+        var remote = remoteRoot.trimmingCharacters(in: .whitespacesAndNewlines)
+        while remote.count > 1 && remote.hasSuffix("/") {
+            remote.removeLast()
+        }
+        let raw = localPath + "|" + remote
+        let safeLocal = safePart(localRoot.standardizedFileURL.lastPathComponent, fallback: "local")
+        let safeRemote = safePart(remote, fallback: "remote")
+        let hash = stableHash(raw)
+        return dir.appendingPathComponent("manifest_\(safeLocal)_\(safeRemote)_\(hash).json")
+    }
+
+    // Buang fail manifest untuk pasangan folder ini sahaja. Tiada fail sync disentuh.
+    @discardableResult
+    static func resetManifest(localRoot: URL, remoteRoot: String, directory: URL? = nil) -> Bool {
+        let url = manifestFileURL(localRoot: localRoot, remoteRoot: remoteRoot, directory: directory)
+        guard FileManager.default.fileExists(atPath: url.path) else { return false }
+        do {
+            try FileManager.default.removeItem(at: url)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    // Bahagian nama fail yang selamat (huruf, angka, - dan _ sahaja), dipendekkan.
+    private static func safePart(_ text: String, fallback: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
+        let cleaned = text.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }.reduce("") { $0 + String($1) }
+        let trimmed = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+        let base = trimmed.isEmpty ? fallback : trimmed
+        return String(base.prefix(24))
+    }
+
+    // Hash stabil 64-bit (FNV-1a) untuk bezakan pasangan folder.
+    static func stableHash(_ text: String) -> String {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in text.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x100000001b3
+        }
+        return String(hash, radix: 16)
     }
 
     struct SyncResult {
