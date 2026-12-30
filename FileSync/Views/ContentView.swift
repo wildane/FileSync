@@ -52,6 +52,13 @@ struct ContentView: View {
             ) { result in
                 handleFolderImport(result)
             }
+            .onAppear {
+                // Auto pilih folder Documents app jika belum ada folder dipilih.
+                let s = vm.settings
+                if s.localFolderBookmark == nil && (s.localFolderPath ?? "").isEmpty {
+                    vm.useAppDocumentsFolder()
+                }
+            }
         }
     }
 
@@ -82,7 +89,12 @@ struct ContentView: View {
                         .font(.subheadline)
                         .lineLimit(1)
                     Spacer()
-                    Button("Choose Folder") {
+                    Button("Use App Folder") {
+                        vm.useAppDocumentsFolder()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    Button("Pick Other") {
                         vm.statusLine = "Opening folder picker..."
                         vm.addLog(SyncLogEntry(date: Date(), kind: .info, message: "Open folder picker requested."))
                         showFolderPicker = true
@@ -199,7 +211,7 @@ struct ContentView: View {
         if s.host.trimmingCharacters(in: .whitespaces).isEmpty { return "Set PC host in Settings." }
         if !SSHKeyManager.hasKey() && !(s.usePassword && vm.hasPassword()) { return "Generate an SSH key in Settings." }
         if s.remoteFolderPath.isEmpty { return "Load and select a remote folder." }
-        if s.localFolderBookmark == nil && (s.localFolderPath ?? "").isEmpty { return "Choose a local folder." }
+        if s.localFolderBookmark == nil && (s.localFolderPath ?? "").isEmpty { return "Tap Use App Folder." }
         return "Complete setup to start sync."
     }
 }

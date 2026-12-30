@@ -248,6 +248,26 @@ final class SyncViewModel: ObservableObject {
         isBusy = false
     }
 
+    // Folder Documents app sendiri. Tiada bookmark atau security scope diperlukan.
+    var appDocumentsURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    }
+
+    // Tetapkan folder tempatan kepada Documents app. Sentiasa boleh diakses.
+    @discardableResult
+    func useAppDocumentsFolder() -> URL {
+        let url = appDocumentsURL
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        var updated = settings
+        updated.localFolderName = "On My iPhone/FileSync"
+        updated.localFolderPath = url.path
+        updated.localFolderBookmark = nil
+        settings = updated
+        statusLine = "Local folder: On My iPhone/FileSync"
+        addLog(SyncLogEntry(date: Date(), kind: .info, message: "Using app Documents folder: \(url.path)"))
+        return url
+    }
+
     // Simpan bookmark folder tempatan.
     // Log setiap langkah ke statusLine dan log supaya mudah disiasat.
     @discardableResult
@@ -299,6 +319,14 @@ final class SyncViewModel: ObservableObject {
     }
 
     func resolveLocalFolderURL() -> URL? {
+        // Folder Documents app tidak perlu bookmark.
+        let docs = appDocumentsURL
+        if let path = settings.localFolderPath, !path.isEmpty,
+           URL(fileURLWithPath: path).standardizedFileURL == docs.standardizedFileURL {
+            addLog(SyncLogEntry(date: Date(), kind: .info, message: "Using app Documents folder: \(docs.path)"))
+            return docs
+        }
+
         if let bookmark = settings.localFolderBookmark {
             var stale = false
             if let url = resolveBookmark(bookmark, stale: &stale) {
