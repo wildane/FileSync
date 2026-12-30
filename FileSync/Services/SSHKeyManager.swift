@@ -1,5 +1,5 @@
 import Foundation
-import Crypto
+import CryptoKit
 
 // Urus pasangan kunci SSH Ed25519. Simpan seed (32 bytes) dalam Keychain.
 enum SSHKeyManager {
