@@ -87,12 +87,21 @@ struct ContentView: View {
                 Text("Local folder (iPhone)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                HStack {
-                    Text(vm.settings.localFolderName.isEmpty ? "Not selected" : vm.settings.localFolderName)
-                        .font(.subheadline)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer()
+                // Nama folder dan path penuh guna baris penuh.
+                Text(vm.settings.localFolderName.isEmpty ? "Not selected" : vm.settings.localFolderName)
+                    .font(.subheadline)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(localFolderFullPath)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                // Butang folder dalam baris sendiri.
+                HStack(spacing: 8) {
                     Button("Use App Folder") {
                         vm.useAppDocumentsFolder()
                     }
@@ -104,14 +113,7 @@ struct ContentView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                 }
-                // Path penuh folder tempatan supaya mudah dilihat.
-                Text(localFolderFullPath)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .truncationMode(.middle)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             // Folder jauh
