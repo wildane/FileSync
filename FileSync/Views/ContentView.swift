@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 // Skrin utama.
 struct ContentView: View {
@@ -39,20 +40,17 @@ struct ContentView: View {
             .sheet(isPresented: $showSettings) {
                 SettingsView(vm: vm)
             }
-            .sheet(isPresented: $showFolderPicker) {
-                FolderPicker(
-                    onPick: { url in
-                        // Tutup sheet dahulu supaya pengguna kembali ke skrin utama.
-                        showFolderPicker = false
-                        vm.setLocalFolder(url: url)
-                    },
-                    onCancel: {
-                        showFolderPicker = false
-                    }
-                )
-            }
             .sheet(isPresented: $vm.showConflictSheet) {
                 ConflictResolutionView(vm: vm)
+            }
+            // Guna fileImporter asli SwiftUI supaya callback dan penutupan
+            // pemilih dikendalikan oleh sistem (tiada sheet bersarang).
+            .fileImporter(
+                isPresented: $showFolderPicker,
+                allowedContentTypes: [.folder],
+                allowsMultipleSelection: false
+            ) { result in
+                handleFolderImport(result)
             }
         }
     }
@@ -85,6 +83,8 @@ struct ContentView: View {
                         .lineLimit(1)
                     Spacer()
                     Button("Choose Folder") {
+                        vm.statusLine = "Opening folder picker..."
+                        vm.addLog(SyncLogEntry(date: Date(), kind: .info, message: "Open folder picker requested."))
                         showFolderPicker = true
                     }
                     .buttonStyle(.bordered)
@@ -154,6 +154,30 @@ struct ContentView: View {
         .background(Color(.secondarySystemBackground))
     }
 
+    private func handleFolderImport(_ result: Result<[URL], Error>) {
+        // Tutup pemilih dengan tegas.
+        showFolderPicker = false
+        switch result {
+        case .success(let urls):
+            vm.addLog(SyncLogEntry(date: Date(), kind: .info, message: "Folder picker callback: \(urls.count) URL(s) received."))
+            guard let url = urls.first else {
+                vm.statusLine = "Folder picker returned no URL."
+                vm.addLog(SyncLogEntry(date: Date(), kind: .error, message: "Folder picker callback with empty URL list."))
+                return
+            }
+            vm.setLocalFolder(url: url)
+        case .failure(let error):
+            let nsError = error as NSError
+            if nsError.code == NSUserCancelledError {
+                vm.statusLine = "Folder picker cancelled."
+                vm.addLog(SyncLogEntry(date: Date(), kind: .info, message: "Folder picker cancelled."))
+            } else {
+                vm.statusLine = "Folder picker failed."
+                vm.addLog(SyncLogEntry(date: Date(), kind: .error, message: "Folder picker failed: \(error.localizedDescription)"))
+            }
+        }
+    }
+
     private var remoteFolderBinding: Binding<String> {
         Binding(
             get: { vm.settings.remoteFolderPath },
@@ -175,7 +199,7 @@ struct ContentView: View {
         if s.host.trimmingCharacters(in: .whitespaces).isEmpty { return "Set PC host in Settings." }
         if !SSHKeyManager.hasKey() && !(s.usePassword && vm.hasPassword()) { return "Generate an SSH key in Settings." }
         if s.remoteFolderPath.isEmpty { return "Load and select a remote folder." }
-        if s.localFolderBookmark == nil { return "Choose a local folder." }
+        if s.localFolderBookmark == nil && (s.localFolderPath ?? "").isEmpty { return "Choose a local folder." }
         return "Complete setup to start sync."
     }
 }

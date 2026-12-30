@@ -35,7 +35,7 @@ final class SyncViewModel: ObservableObject {
         return !s.host.trimmingCharacters(in: .whitespaces).isEmpty
             && !s.username.trimmingCharacters(in: .whitespaces).isEmpty
             && !s.remoteFolderPath.isEmpty
-            && s.localFolderBookmark != nil
+            && (s.localFolderBookmark != nil || !(s.localFolderPath ?? "").isEmpty)
             && (SSHKeyManager.hasKey() || (s.usePassword && hasPassword()))
     }
 
@@ -249,49 +249,82 @@ final class SyncViewModel: ObservableObject {
     }
 
     // Simpan bookmark folder tempatan.
-    // Pulangkan true jika bookmark berjaya disimpan.
+    // Log setiap langkah ke statusLine dan log supaya mudah disiasat.
     @discardableResult
     func setLocalFolder(url: URL) -> Bool {
-        let didStart = url.startAccessingSecurityScopedResource()
-        defer { if didStart { url.stopAccessingSecurityScopedResource() } }
+        statusLine = "Folder selected: \(url.lastPathComponent)"
+        addLog(SyncLogEntry(date: Date(), kind: .info, message: "Callback entered. URL: \(url.path)"))
 
-        let bookmark: Data
-        do {
-            bookmark = try makeBookmark(for: url)
-        } catch {
-            statusLine = "Failed to access the selected folder."
-            addLog(SyncLogEntry(date: Date(), kind: .error, message: "Failed to save folder access: \(error.localizedDescription)"))
-            return false
-        }
+        let didStart = url.startAccessingSecurityScopedResource()
+        addLog(SyncLogEntry(date: Date(), kind: .info, message: "startAccessingSecurityScopedResource = \(didStart)"))
+        defer { if didStart { url.stopAccessingSecurityScopedResource() } }
 
         let name = url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent
         var updated = settings
-        updated.localFolderBookmark = bookmark
         updated.localFolderName = name
+        updated.localFolderPath = url.path
+
+        var bookmark: Data? = nil
+        do {
+            bookmark = try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+            statusLine = "Bookmark created (.minimalBookmark): \(name)"
+            addLog(SyncLogEntry(date: Date(), kind: .info, message: "Bookmark created with .minimalBookmark."))
+        } catch {
+            addLog(SyncLogEntry(date: Date(), kind: .error, message: "Bookmark with .minimalBookmark failed: \(error.localizedDescription). Trying empty options."))
+            statusLine = "Bookmark failed (.minimalBookmark), trying fallback..."
+            do {
+                bookmark = try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+                statusLine = "Bookmark created (fallback): \(name)"
+                addLog(SyncLogEntry(date: Date(), kind: .info, message: "Bookmark created with empty options."))
+            } catch {
+                addLog(SyncLogEntry(date: Date(), kind: .error, message: "Bookmark fallback failed: \(error.localizedDescription). Saving path only."))
+                statusLine = "Bookmark failed. Saving folder path only: \(name)"
+            }
+        }
+
+        if let bookmark {
+            updated.localFolderBookmark = bookmark
+            statusLine = "Local folder saved: \(name)"
+            addLog(SyncLogEntry(date: Date(), kind: .info, message: "Local folder saved with bookmark: \(url.path)"))
+        } else {
+            updated.localFolderBookmark = nil
+            statusLine = "Local folder saved (path only): \(name)"
+            addLog(SyncLogEntry(date: Date(), kind: .error, message: "Local folder saved as path only: \(url.path). Access may need to be granted again after restart."))
+        }
+
         // Tetapkan seluruh struct supaya didSet menyimpan ke SettingsStore.
         settings = updated
-        statusLine = "Local folder set: \(name)"
-        addLog(SyncLogEntry(date: Date(), kind: .info, message: "Local folder set: \(name)"))
+        addLog(SyncLogEntry(date: Date(), kind: .info, message: "Settings saved. localFolderName = \(settings.localFolderName)"))
         return true
     }
 
     func resolveLocalFolderURL() -> URL? {
-        guard let bookmark = settings.localFolderBookmark else { return nil }
-        var stale = false
-        guard let url = resolveBookmark(bookmark, stale: &stale) else {
-            return nil
-        }
-        if stale {
-            // Cuba segarkan bookmark.
-            let didStart = url.startAccessingSecurityScopedResource()
-            defer { if didStart { url.stopAccessingSecurityScopedResource() } }
-            if let newData = try? makeBookmark(for: url) {
-                var updated = settings
-                updated.localFolderBookmark = newData
-                settings = updated
+        if let bookmark = settings.localFolderBookmark {
+            var stale = false
+            if let url = resolveBookmark(bookmark, stale: &stale) {
+                addLog(SyncLogEntry(date: Date(), kind: .info, message: "Resolved folder bookmark: \(url.path) (stale: \(stale))"))
+                if stale {
+                    // Cuba segarkan bookmark selepas dapat akses.
+                    let didStart = url.startAccessingSecurityScopedResource()
+                    defer { if didStart { url.stopAccessingSecurityScopedResource() } }
+                    if let newData = try? makeBookmark(for: url) {
+                        var updated = settings
+                        updated.localFolderBookmark = newData
+                        updated.localFolderPath = url.path
+                        settings = updated
+                        addLog(SyncLogEntry(date: Date(), kind: .info, message: "Refreshed stale folder bookmark."))
+                    }
+                }
+                return url
             }
+            addLog(SyncLogEntry(date: Date(), kind: .error, message: "Failed to resolve folder bookmark."))
         }
-        return url
+
+        if let path = settings.localFolderPath, !path.isEmpty {
+            addLog(SyncLogEntry(date: Date(), kind: .info, message: "Using fallback folder path: \(path)"))
+            return URL(fileURLWithPath: path)
+        }
+        return nil
     }
 
     // Buat bookmark. Folder dari Files app (cth. On My iPhone) perlukan

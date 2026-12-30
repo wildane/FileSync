@@ -11,6 +11,8 @@ struct SyncSettings: Codable, Equatable {
     var localFolderBookmark: Data? = nil
     // Nama paparan folder tempatan.
     var localFolderName: String = ""
+    // Fallback: path folder tempatan jika bookmark tidak dapat dibuat.
+    var localFolderPath: String? = nil
     // Guna password jika ada (optional). Key tetap cara utama.
     var usePassword: Bool = false
 }
