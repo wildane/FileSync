@@ -90,7 +90,8 @@ struct ContentView: View {
                 HStack {
                     Text(vm.settings.localFolderName.isEmpty ? "Not selected" : vm.settings.localFolderName)
                         .font(.subheadline)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button("Use App Folder") {
                         vm.useAppDocumentsFolder()
@@ -103,6 +104,14 @@ struct ContentView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                 }
+                // Path penuh folder tempatan supaya mudah dilihat.
+                Text(localFolderFullPath)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             // Folder jauh
@@ -172,6 +181,20 @@ struct ContentView: View {
         }
         .padding()
         .background(Color(.secondarySystemBackground))
+    }
+
+    // Path penuh folder tempatan. Folder sandbox dipapar sebagai
+    // "On My iPhone/FileSync/<subpath>".
+    private var localFolderFullPath: String {
+        let s = vm.settings
+        if let path = s.localFolderPath, !path.isEmpty {
+            let docs = vm.appDocumentsURL
+            if let url = SandboxFolder.resolveSandboxFolder(path: path, documentsRoot: docs) {
+                return SandboxFolder.displayName(for: url, documentsRoot: docs)
+            }
+            return path
+        }
+        return s.localFolderName.isEmpty ? "Not selected" : s.localFolderName
     }
 
     private var remoteFolderBinding: Binding<String> {
