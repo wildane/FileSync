@@ -257,26 +257,35 @@ final class SyncViewModel: ObservableObject {
     @discardableResult
     func useAppDocumentsFolder() -> URL {
         let url = appDocumentsURL
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        var updated = settings
-        updated.localFolderName = "On My iPhone/FileSync"
-        updated.localFolderPath = url.path
-        updated.localFolderBookmark = nil
-        settings = updated
-        statusLine = "Local folder: On My iPhone/FileSync"
-        addLog(SyncLogEntry(date: Date(), kind: .info, message: "Using app Documents folder: \(url.path)"))
+        _ = setSandboxFolder(url: url)
         return url
     }
 
-    // Simpan bookmark folder tempatan.
-    // Log setiap langkah ke statusLine dan log supaya mudah disiasat.
+    // Pilih subfolder dalam sandbox app. Simpan path sahaja, tanpa bookmark.
+    @discardableResult
+    func setSandboxFolder(url: URL) -> Bool {
+        let docs = appDocumentsURL
+        guard let sandboxURL = SandboxFolder.resolveSandboxFolder(path: url.path, documentsRoot: docs) else {
+            statusLine = "Folder is outside FileSync folder."
+            addLog(SyncLogEntry(date: Date(), kind: .error, message: "Folder rejected (outside sandbox): \(url.path)"))
+            return false
+        }
+        try? FileManager.default.createDirectory(at: sandboxURL, withIntermediateDirectories: true)
+        let display = SandboxFolder.displayName(for: sandboxURL, documentsRoot: docs)
+        var updated = settings
+        updated.localFolderName = display
+        updated.localFolderPath = sandboxURL.path
+        updated.localFolderBookmark = nil
+        settings = updated
+        statusLine = "Local folder: \(display)"
+        addLog(SyncLogEntry(date: Date(), kind: .info, message: "Using sandbox folder: \(sandboxURL.path)"))
+        return true
+    }
+
+    // Simpan bookmark folder tempatan di luar sandbox (pilihan luar).
     @discardableResult
     func setLocalFolder(url: URL) -> Bool {
-        statusLine = "Folder selected: \(url.lastPathComponent)"
-        addLog(SyncLogEntry(date: Date(), kind: .info, message: "Callback entered. URL: \(url.path)"))
-
         let didStart = url.startAccessingSecurityScopedResource()
-        addLog(SyncLogEntry(date: Date(), kind: .info, message: "startAccessingSecurityScopedResource = \(didStart)"))
         defer { if didStart { url.stopAccessingSecurityScopedResource() } }
 
         let name = url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent
@@ -287,44 +296,24 @@ final class SyncViewModel: ObservableObject {
         var bookmark: Data? = nil
         do {
             bookmark = try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
-            statusLine = "Bookmark created (.minimalBookmark): \(name)"
-            addLog(SyncLogEntry(date: Date(), kind: .info, message: "Bookmark created with .minimalBookmark."))
         } catch {
-            addLog(SyncLogEntry(date: Date(), kind: .error, message: "Bookmark with .minimalBookmark failed: \(error.localizedDescription). Trying empty options."))
-            statusLine = "Bookmark failed (.minimalBookmark), trying fallback..."
-            do {
-                bookmark = try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
-                statusLine = "Bookmark created (fallback): \(name)"
-                addLog(SyncLogEntry(date: Date(), kind: .info, message: "Bookmark created with empty options."))
-            } catch {
-                addLog(SyncLogEntry(date: Date(), kind: .error, message: "Bookmark fallback failed: \(error.localizedDescription). Saving path only."))
-                statusLine = "Bookmark failed. Saving folder path only: \(name)"
-            }
+            addLog(SyncLogEntry(date: Date(), kind: .error, message: "Bookmark failed: \(error.localizedDescription). Trying fallback."))
+            bookmark = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
         }
 
-        if let bookmark {
-            updated.localFolderBookmark = bookmark
-            statusLine = "Local folder saved: \(name)"
-            addLog(SyncLogEntry(date: Date(), kind: .info, message: "Local folder saved with bookmark: \(url.path)"))
-        } else {
-            updated.localFolderBookmark = nil
-            statusLine = "Local folder saved (path only): \(name)"
-            addLog(SyncLogEntry(date: Date(), kind: .error, message: "Local folder saved as path only: \(url.path). Access may need to be granted again after restart."))
-        }
-
-        // Tetapkan seluruh struct supaya didSet menyimpan ke SettingsStore.
+        updated.localFolderBookmark = bookmark
         settings = updated
-        addLog(SyncLogEntry(date: Date(), kind: .info, message: "Settings saved. localFolderName = \(settings.localFolderName)"))
+        statusLine = "Local folder: \(name)"
+        addLog(SyncLogEntry(date: Date(), kind: .info, message: "Local folder saved: \(url.path)"))
         return true
     }
 
     func resolveLocalFolderURL() -> URL? {
-        // Folder Documents app tidak perlu bookmark.
+        // Folder dalam sandbox (root atau subfolder) tidak perlu bookmark.
         let docs = appDocumentsURL
-        if let path = settings.localFolderPath, !path.isEmpty,
-           URL(fileURLWithPath: path).standardizedFileURL == docs.standardizedFileURL {
-            addLog(SyncLogEntry(date: Date(), kind: .info, message: "Using app Documents folder: \(docs.path)"))
-            return docs
+        if let sandboxURL = SandboxFolder.resolveSandboxFolder(path: settings.localFolderPath, documentsRoot: docs) {
+            addLog(SyncLogEntry(date: Date(), kind: .info, message: "Using sandbox folder: \(sandboxURL.path)"))
+            return sandboxURL
         }
 
         if let bookmark = settings.localFolderBookmark {

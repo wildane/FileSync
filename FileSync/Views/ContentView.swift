@@ -5,6 +5,7 @@ import UIKit
 struct ContentView: View {
     @StateObject private var vm: SyncViewModel
     @State private var showSettings = false
+    @State private var showFolderPicker = false
 
     init() {
         _vm = StateObject(wrappedValue: SyncViewModel())
@@ -40,6 +41,9 @@ struct ContentView: View {
             }
             .sheet(isPresented: $vm.showConflictSheet) {
                 ConflictResolutionView(vm: vm)
+            }
+            .sheet(isPresented: $showFolderPicker) {
+                LocalFolderPickerView(vm: vm)
             }
             .onAppear {
                 // Auto pilih folder Documents app jika belum ada folder dipilih.
@@ -83,46 +87,12 @@ struct ContentView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    Button("Pick Other") {
-                        vm.statusLine = "Opening folder picker..."
-                        vm.addLog(SyncLogEntry(date: Date(), kind: .info, message: "Open folder picker requested."))
-                        FolderPickerPresenter.shared.present(
-                            log: { message, isError in
-                                vm.statusLine = message
-                                vm.addLog(SyncLogEntry(date: Date(), kind: isError ? .error : .info, message: message))
-                            },
-                            onPick: { url in
-                                vm.addLog(SyncLogEntry(date: Date(), kind: .info, message: "Folder picker callback: 1 URL received."))
-                                vm.setLocalFolder(url: url)
-                            },
-                            onCancel: {
-                                vm.statusLine = "Folder picker cancelled."
-                                vm.addLog(SyncLogEntry(date: Date(), kind: .info, message: "Folder picker cancelled."))
-                            }
-                        )
+                    Button("Choose Folder") {
+                        showFolderPicker = true
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                 }
-                Button("Test File Pick") {
-                    vm.statusLine = "Opening test file picker..."
-                    vm.addLog(SyncLogEntry(date: Date(), kind: .info, message: "Test file picker requested."))
-                    FolderPickerPresenter.shared.presentTestFilePicker(
-                        log: { message, isError in
-                            vm.statusLine = message
-                            vm.addLog(SyncLogEntry(date: Date(), kind: isError ? .error : .info, message: message))
-                        },
-                        onPick: { url in
-                            vm.addLog(SyncLogEntry(date: Date(), kind: .info, message: "Test file picker callback received: \(url.lastPathComponent)"))
-                        },
-                        onCancel: {
-                            vm.statusLine = "File picker cancelled."
-                            vm.addLog(SyncLogEntry(date: Date(), kind: .info, message: "Test file picker callback: cancelled."))
-                        }
-                    )
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
             }
 
             // Folder jauh
@@ -208,7 +178,7 @@ struct ContentView: View {
         if s.host.trimmingCharacters(in: .whitespaces).isEmpty { return "Set PC host in Settings." }
         if !SSHKeyManager.hasKey() && !(s.usePassword && vm.hasPassword()) { return "Generate an SSH key in Settings." }
         if s.remoteFolderPath.isEmpty { return "Load and select a remote folder." }
-        if s.localFolderBookmark == nil && (s.localFolderPath ?? "").isEmpty { return "Tap Use App Folder." }
+        if s.localFolderBookmark == nil && (s.localFolderPath ?? "").isEmpty { return "Tap Use App Folder or Choose Folder." }
         return "Complete setup to start sync."
     }
 }
