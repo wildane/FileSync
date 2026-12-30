@@ -50,6 +50,7 @@ struct LogView: View {
         case .info: return .primary
         case .error: return .red
         case .folder: return .teal
+        case .deleted: return .purple
         }
     }
 

@@ -10,6 +10,7 @@ protocol RemoteFileService: AnyObject {
     func uploadFile(localURL: URL, to remotePath: String) async throws
     func ensureRemoteDirectory(path: String) async throws
     func getAttributes(path: String) async throws -> FileMeta
+    func deleteRemoteFile(path: String) async throws
 }
 
 // Servis SFTP. Guna Citadel 0.12.1 (SwiftNIO SSH).
@@ -134,6 +135,12 @@ final class SFTPService: RemoteFileService {
     func downloadFile(remotePath: String, to localURL: URL) async throws {
         let data = try await readFile(path: remotePath)
         try data.write(to: localURL, options: .atomic)
+    }
+
+    // Padam fail jauh.
+    func deleteRemoteFile(path: String) async throws {
+        guard let sftp else { throw SFTPServiceError.notConnected }
+        try await sftp.remove(at: path)
     }
 
     // Muat naik fail tempatan ke path jauh.

@@ -188,20 +188,47 @@ final class SyncEngine {
                         }
                     }
                 } else if let r, l == nil {
-                    // Hanya ada di PC: tarik.
-                    try await sftp.downloadFile(remotePath: remotePath, to: localURL)
-                    setLocalMTime(localURL, to: r.modifiedAt)
-                    let entry = SyncLogEntry(date: Date(), kind: .pulled, message: "Pulled (new): \(path)")
-                    result.logs.append(entry); onLog(entry)
-                    newManifest[path] = record(from: r)
-                } else if let l, r == nil {
-                    // Hanya ada di telefon.
+                    // Hanya ada di PC, tiada di telefon.
                     if let last, !last.isDirectory {
-                        // Dulu ada, sekarang hilang di PC: ikut polisi selamat, jangan padam.
-                        // Hantar semula supaya tiada kehilangan data.
-                        try await uploadAndRecord(localURL: localURL, localMeta: l, remotePath: remotePath, into: &newManifest, path: path)
-                        let entry = SyncLogEntry(date: Date(), kind: .pushed, message: "Pushed (missing on PC): \(path)")
+                        // Fail wujud dalam manifest lepas.
+                        if hasChanged(meta: r, record: last) {
+                            // Fail berubah di PC: jangan padam. Tarik balik ke telefon.
+                            try await sftp.downloadFile(remotePath: remotePath, to: localURL)
+                            setLocalMTime(localURL, to: r.modifiedAt)
+                            let entry = SyncLogEntry(date: Date(), kind: .pulled, message: "Pulled (changed on PC, not deleted): \(path)")
+                            result.logs.append(entry); onLog(entry)
+                            newManifest[path] = record(from: r)
+                        } else {
+                            // Fail tidak berubah: dianggap dipadam di telefon.
+                            try await sftp.deleteRemoteFile(path: remotePath)
+                            let entry = SyncLogEntry(date: Date(), kind: .deleted, message: "Deleted (removed on iPhone): \(path)")
+                            result.logs.append(entry); onLog(entry)
+                            // Jangan masukkan path dalam manifest baru.
+                        }
+                    } else {
+                        // Fail baru di PC: tarik.
+                        try await sftp.downloadFile(remotePath: remotePath, to: localURL)
+                        setLocalMTime(localURL, to: r.modifiedAt)
+                        let entry = SyncLogEntry(date: Date(), kind: .pulled, message: "Pulled (new): \(path)")
                         result.logs.append(entry); onLog(entry)
+                        newManifest[path] = record(from: r)
+                    }
+                } else if let l, r == nil {
+                    // Hanya ada di telefon, tiada di PC.
+                    if let last, !last.isDirectory {
+                        // Fail wujud dalam manifest lepas.
+                        if hasChanged(meta: l, record: last) {
+                            // Fail berubah di telefon: jangan padam. Hantar balik.
+                            try await uploadAndRecord(localURL: localURL, localMeta: l, remotePath: remotePath, into: &newManifest, path: path)
+                            let entry = SyncLogEntry(date: Date(), kind: .pushed, message: "Pushed (changed on iPhone, not deleted): \(path)")
+                            result.logs.append(entry); onLog(entry)
+                        } else {
+                            // Fail tidak berubah: dianggap dipadam di PC.
+                            try FileManager.default.removeItem(at: localURL)
+                            let entry = SyncLogEntry(date: Date(), kind: .deleted, message: "Deleted (removed on PC): \(path)")
+                            result.logs.append(entry); onLog(entry)
+                            // Jangan masukkan path dalam manifest baru.
+                        }
                     } else {
                         // Fail baru di telefon: hantar.
                         try await uploadAndRecord(localURL: localURL, localMeta: l, remotePath: remotePath, into: &newManifest, path: path)

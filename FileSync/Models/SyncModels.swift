@@ -27,6 +27,7 @@ struct SyncLogEntry: Identifiable, Equatable {
         case info = "Info"
         case error = "Error"
         case folder = "Folder"
+        case deleted = "Deleted"
     }
 
     let id = UUID()
