@@ -1,7 +1,5 @@
 import Foundation
-import CryptoKit
 import NIOCore
-import NIOSSH
 import Citadel
 
 // Servis SFTP. Guna Citadel (SwiftNIO SSH).
@@ -175,7 +173,10 @@ final class SFTPService {
         let buffer = try await sftp.withFile(filePath: path, flags: .read) { file -> ByteBuffer in
             try await file.readAll()
         }
-        return Data(buffer.readableBytesView)
+        if let bytes = buffer.getBytes(at: buffer.readerIndex, length: buffer.readableBytes) {
+            return Data(bytes)
+        }
+        return Data()
     }
 
     // Tulis Data ke fail jauh (ganti).
@@ -183,12 +184,14 @@ final class SFTPService {
         guard let sftp else { throw SFTPServiceError.notConnected }
         var buffer = ByteBufferAllocator().buffer(capacity: data.count)
         buffer.writeBytes(data)
+        // Salin ke pemalar supaya closure @Sendable tidak tangkap pemboleh ubah boleh ubah.
+        let payload = buffer
         // Buang fail lama jika ada, kemudian tulis baru.
         if try await remoteFileExists(path: path) {
             try? await sftp.remove(at: path)
         }
         try await sftp.withFile(filePath: path, flags: [.write, .create, .forceCreate]) { file in
-            try await file.write(buffer)
+            try await file.write(payload)
         }
     }
 
