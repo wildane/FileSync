@@ -87,33 +87,20 @@ struct ContentView: View {
                 Text("Local folder (iPhone)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                // Nama folder dan path penuh guna baris penuh.
-                Text(vm.settings.localFolderName.isEmpty ? "Not selected" : vm.settings.localFolderName)
-                    .font(.subheadline)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                // Butang pilih folder dalam baris sendiri.
+                Button("Choose Folder") {
+                    showFolderPicker = true
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // Path penuh folder semasa, boleh 2 baris.
                 Text(localFolderFullPath)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.subheadline)
                     .lineLimit(2)
                     .truncationMode(.middle)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                // Butang folder dalam baris sendiri.
-                HStack(spacing: 8) {
-                    Button("Use App Folder") {
-                        vm.useAppDocumentsFolder()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    Button("Choose Folder") {
-                        showFolderPicker = true
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             // Folder jauh
@@ -121,29 +108,32 @@ struct ContentView: View {
                 Text("Remote folder (PC)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                HStack {
-                    if vm.remoteFolders.isEmpty {
-                        Text(vm.settings.remoteFolderPath.isEmpty ? "No folder loaded" : vm.settings.remoteFolderPath)
-                            .font(.subheadline)
-                            .lineLimit(1)
-                    } else {
-                        Picker("Remote folder", selection: remoteFolderBinding) {
-                            Text("Select a folder").tag("")
-                            ForEach(vm.remoteFolders, id: \.self) { path in
-                                Text(path).tag(path)
-                            }
-                        }
-                        .labelsHidden()
-                        .lineLimit(1)
-                    }
-                    Spacer()
+                if vm.remoteFolders.isEmpty {
                     Button("Load") {
                         Task { await vm.loadRemoteFolders() }
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .disabled(vm.isBusy || vm.settings.host.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    Picker("Remote folder", selection: remoteFolderBinding) {
+                        Text("Select a folder").tag("")
+                        ForEach(vm.remoteFolders, id: \.self) { path in
+                            Text(path).tag(path)
+                        }
+                    }
+                    .labelsHidden()
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                // Path folder PC semasa, boleh 2 baris.
+                Text(remoteFolderFullPath)
+                    .font(.subheadline)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             // Butang sync
@@ -183,6 +173,11 @@ struct ContentView: View {
         }
         .padding()
         .background(Color(.secondarySystemBackground))
+    }
+
+    // Path folder PC semasa.
+    private var remoteFolderFullPath: String {
+        vm.settings.remoteFolderPath.isEmpty ? "No folder selected" : vm.settings.remoteFolderPath
     }
 
     // Path penuh folder tempatan. Folder sandbox dipapar sebagai
