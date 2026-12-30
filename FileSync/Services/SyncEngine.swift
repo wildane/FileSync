@@ -61,6 +61,12 @@ final class SyncEngine {
         return dir.appendingPathComponent("manifest_\(safeLocal)_\(safeRemote)_\(hash).json")
     }
 
+    // Semak sama ada manifest sudah wujud untuk pasangan folder ini.
+    static func hasManifest(localRoot: URL, remoteRoot: String, directory: URL? = nil) -> Bool {
+        let url = manifestFileURL(localRoot: localRoot, remoteRoot: remoteRoot, directory: directory)
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
     // Buang fail manifest untuk pasangan folder ini sahaja. Tiada fail sync disentuh.
     @discardableResult
     static func resetManifest(localRoot: URL, remoteRoot: String, directory: URL? = nil) -> Bool {
@@ -96,6 +102,42 @@ final class SyncEngine {
     struct SyncResult {
         var logs: [SyncLogEntry] = []
         var conflicts: [ConflictItem] = []
+    }
+
+    // Ringkasan sebelum sync pertama untuk pasangan folder baru.
+    struct FirstSyncSummary: Equatable {
+        let hasManifest: Bool
+        let localFiles: Int
+        let remoteFiles: Int
+        var needsConfirmation: Bool { !hasManifest }
+    }
+
+    // Semak manifest dan kira fail di kedua-dua sisi jika pasangan baru.
+    func firstSyncSummary() async throws -> FirstSyncSummary {
+        let manifestDir = manifestURL.deletingLastPathComponent()
+        let exists = Self.hasManifest(localRoot: localRoot, remoteRoot: remoteRoot, directory: manifestDir)
+        if exists {
+            return FirstSyncSummary(hasManifest: true, localFiles: 0, remoteFiles: 0)
+        }
+        let localCount = try listLocalRecursive(root: localRoot).filter { !$0.isDirectory }.count
+        let remoteMetas = try await sftp.listRecursive(root: remoteRoot)
+        let remoteCount = remoteMetas.filter { !$0.isDirectory }.count
+        return FirstSyncSummary(hasManifest: false, localFiles: localCount, remoteFiles: remoteCount)
+    }
+
+    // Jalankan sync. Jika pasangan folder baru, minta pengesahan dahulu.
+    // Pulang nil jika pengguna membatalkan; tiada fail ditulis atau dipadam.
+    func runIfConfirmed(
+        confirm: (FirstSyncSummary) async -> Bool,
+        onLog: @escaping (SyncLogEntry) -> Void,
+        onProgress: @escaping (String) -> Void
+    ) async throws -> SyncResult? {
+        let summary = try await firstSyncSummary()
+        if summary.needsConfirmation {
+            let ok = await confirm(summary)
+            guard ok else { return nil }
+        }
+        return try await run(onLog: onLog, onProgress: onProgress)
     }
 
     func run(

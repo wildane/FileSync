@@ -16,6 +16,12 @@ final class SyncViewModel: ObservableObject {
     @Published var statusLine: String = "Ready."
     @Published var isBusy: Bool = false
 
+    // Pengesahan sync pertama untuk pasangan folder baru.
+    @Published var showFirstSyncAlert: Bool = false
+    @Published var firstSyncLocalFiles: Int = 0
+    @Published var firstSyncRemoteFiles: Int = 0
+    private var firstSyncContinuation: CheckedContinuation<Bool, Never>?
+
     // Pilihan penyelesaian konflik.
     @Published var conflictResolutions: [UUID: ConflictResolution] = [:]
 
@@ -170,7 +176,11 @@ final class SyncViewModel: ObservableObject {
                 deviceName: UIDevice.current.name.safeFileName()
             )
 
-            let result = try await engine.run(
+            let result = try await engine.runIfConfirmed(
+                confirm: { [weak self] summary in
+                    guard let self else { return false }
+                    return await self.askFirstSyncConfirmation(summary)
+                },
                 onLog: { [weak self] entry in
                     Task { @MainActor in self?.addLog(entry) }
                 },
@@ -178,6 +188,15 @@ final class SyncViewModel: ObservableObject {
                     Task { @MainActor in self?.statusLine = text }
                 }
             )
+
+            guard let result else {
+                await service.close()
+                isBusy = false
+                phase = .idle
+                statusLine = "Sync cancelled."
+                addLog(SyncLogEntry(date: Date(), kind: .info, message: "First sync cancelled. Nothing was changed."))
+                return
+            }
 
             await service.close()
 
@@ -202,6 +221,29 @@ final class SyncViewModel: ObservableObject {
         }
 
         isBusy = false
+    }
+
+    // Tanya pengguna sebelum sync pertama untuk pasangan folder baru.
+    @MainActor
+    private func askFirstSyncConfirmation(_ summary: SyncEngine.FirstSyncSummary) async -> Bool {
+        firstSyncLocalFiles = summary.localFiles
+        firstSyncRemoteFiles = summary.remoteFiles
+        statusLine = "Waiting for first sync confirmation..."
+        showFirstSyncAlert = true
+        return await withCheckedContinuation { continuation in
+            firstSyncContinuation = continuation
+        }
+    }
+
+    // Dipanggil oleh butang Cancel atau Sync pada alert.
+    func resolveFirstSyncConfirmation(_ confirmed: Bool) {
+        showFirstSyncAlert = false
+        if !confirmed {
+            statusLine = "Sync cancelled."
+        }
+        let continuation = firstSyncContinuation
+        firstSyncContinuation = nil
+        continuation?.resume(returning: confirmed)
     }
 
     // Selesaikan konflik selepas pengguna pilih.

@@ -45,6 +45,16 @@ struct ContentView: View {
             .sheet(isPresented: $showFolderPicker) {
                 LocalFolderPickerView(vm: vm)
             }
+            .alert("First sync for this folder pair", isPresented: $vm.showFirstSyncAlert) {
+                Button("Cancel", role: .cancel) {
+                    vm.resolveFirstSyncConfirmation(false)
+                }
+                Button("Sync") {
+                    vm.resolveFirstSyncConfirmation(true)
+                }
+            } message: {
+                Text("iPhone: \(vm.firstSyncLocalFiles) files\nPC: \(vm.firstSyncRemoteFiles) files")
+            }
             .onAppear {
                 // Auto pilih folder Documents app jika belum ada folder dipilih.
                 let s = vm.settings
@@ -152,7 +162,7 @@ struct ContentView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
-            .disabled(!vm.canResetSyncRecord)
+            .disabled(!vm.canResetSyncRecord || vm.isBusy)
 
             if !vm.canSync {
                 Text(setupHint)
