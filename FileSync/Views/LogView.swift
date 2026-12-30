@@ -26,7 +26,17 @@ struct LogView: View {
         .listStyle(.plain)
         .overlay {
             if logs.isEmpty {
-                ContentUnavailableView("No log yet", systemImage: "doc.text", description: Text("Press Sync to start."))
+                VStack(spacing: 8) {
+                    Image(systemName: "doc.text")
+                        .font(.largeTitle)
+                        .foregroundStyle(.secondary)
+                    Text("No log yet")
+                        .font(.headline)
+                    Text("Press Sync to start.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .padding()
             }
         }
     }

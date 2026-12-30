@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 // View model utama. Pegang state UI dan jalankan sync.
@@ -269,7 +270,7 @@ final class SyncViewModel: ObservableObject {
     }
 }
 
-private extension String {
+extension String {
     // Nama peranti selamat untuk nama fail.
     func safeFileName() -> String {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))

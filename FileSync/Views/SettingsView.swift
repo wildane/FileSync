@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // Skrin tetapan sambungan.
 struct SettingsView: View {

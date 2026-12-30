@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // Skrin utama.
 struct ContentView: View {

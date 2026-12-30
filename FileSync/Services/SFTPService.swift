@@ -22,8 +22,7 @@ final class SFTPService {
         let auth: SSHAuthenticationMethod
         if let key = SSHKeyManager.loadPrivateKey() {
             // Guna kunci Ed25519 (cara utama).
-            let nioKey = NIOSSHPrivateKey(ed25519Key: key)
-            auth = .ed25519(username: username, privateKey: nioKey)
+            auth = .ed25519(username: username, privateKey: key)
         } else if let password, !password.isEmpty {
             auth = .passwordBased(username: username, password: password)
         } else {
@@ -67,15 +66,17 @@ final class SFTPService {
     // Senarai kandungan folder jauh (tidak rekursif).
     func listDirectory(path: String) async throws -> [RemoteEntry] {
         guard let sftp else { throw SFTPServiceError.notConnected }
-        let names = try await sftp.listDirectory(atPath: path)
+        let batches = try await sftp.listDirectory(atPath: path)
         var result: [RemoteEntry] = []
-        for item in names {
-            let name = item.filename
-            if name == "." || name == ".." { continue }
-            let isDir = item.attributes.isDirectory
-            let size = Int64(item.attributes.size ?? 0)
-            let mtime = dateFrom(attributes: item.attributes)
-            result.append(RemoteEntry(name: name, isDirectory: isDir, size: size, modifiedAt: mtime))
+        for batch in batches {
+            for item in batch.components {
+                let name = item.filename
+                if name == "." || name == ".." { continue }
+                let isDir = isDirectory(attributes: item.attributes, longname: item.longname)
+                let size = Int64(item.attributes.size ?? 0)
+                let mtime = dateFrom(attributes: item.attributes)
+                result.append(RemoteEntry(name: name, isDirectory: isDir, size: size, modifiedAt: mtime))
+            }
         }
         return result
     }
@@ -115,6 +116,21 @@ final class SFTPService {
         try await writeFile(path: remotePath, data: data)
     }
 
+    // Tentukan sama ada entri ialah folder.
+    // Citadel 0.12.x: guna permission bits (mod POSIX), dan longname sebagai sandaran.
+    private func isDirectory(attributes: SFTPFileAttributes, longname: String) -> Bool {
+        if let perm = attributes.permissions {
+            let fileType = perm & 0o170000
+            if fileType == 0o040000 { return true }
+            if fileType != 0 { return false }
+        }
+        // Sandaran: format longname seperti "ls -l", huruf pertama 'd' untuk folder.
+        if let first = longname.first {
+            return first == "d"
+        }
+        return false
+    }
+
     // Cipta folder jauh jika belum ada.
     func ensureRemoteDirectory(path: String) async throws {
         guard let sftp else { throw SFTPServiceError.notConnected }
@@ -126,7 +142,11 @@ final class SFTPService {
             current = (current as NSString).appendingPathComponent(part)
             do {
                 let attrs = try await sftp.getAttributes(at: current)
-                if attrs.isDirectory { continue }
+                if isDirectory(attributes: attrs) { continue }
+                if attrs.permissions == nil {
+                    // Jenis tidak diketahui; anggap folder sedia ada.
+                    continue
+                }
                 // Wujud tapi bukan folder.
                 throw SFTPServiceError.pathIsNotDirectory(current)
             } catch let error as SFTPServiceError {
@@ -153,7 +173,7 @@ final class SFTPService {
     func readFile(path: String) async throws -> Data {
         guard let sftp else { throw SFTPServiceError.notConnected }
         let buffer = try await sftp.withFile(filePath: path, flags: .read) { file -> ByteBuffer in
-            try await file.readToEnd()
+            try await file.readAll()
         }
         return Data(buffer.readableBytesView)
     }
@@ -179,18 +199,28 @@ final class SFTPService {
         let name = (path as NSString).lastPathComponent
         return FileMeta(
             relativePath: name,
-            isDirectory: attrs.isDirectory,
+            isDirectory: isDirectory(attributes: attrs),
             size: Int64(attrs.size ?? 0),
             modifiedAt: dateFrom(attributes: attrs)
         )
     }
 
     private func dateFrom(attributes: SFTPFileAttributes) -> Date? {
-        // Citadel/SFTP attributes guna masa dalam saat.
-        if let mtime = attributes.modificationTime {
-            return Date(timeIntervalSince1970: TimeInterval(mtime.seconds))
+        // Citadel 0.12.x: masa ubah disimpan dalam accessModificationTime.
+        if let am = attributes.accessModificationTime {
+            return am.modificationTime
         }
         return nil
+    }
+
+    // Tentukan sama ada atribut ialah folder (tanpa longname).
+    private func isDirectory(attributes: SFTPFileAttributes) -> Bool {
+        if let perm = attributes.permissions {
+            let fileType = perm & 0o170000
+            if fileType == 0o040000 { return true }
+            if fileType != 0 { return false }
+        }
+        return false
     }
 
     private func shouldIgnore(name: String) -> Bool {
