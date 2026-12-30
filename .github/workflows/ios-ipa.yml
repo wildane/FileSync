@@ -1,0 +1,63 @@
+name: FileSync iOS IPA
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-unsigned-ipa:
+    name: Build unsigned IPA
+    runs-on: macos-26
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Resolve Swift Package dependencies
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project FileSync.xcodeproj \
+            -scheme FileSync \
+            -clonedSourcePackagesDirPath build/SourcePackages
+
+      - name: Build unsigned .app
+        run: |
+          xcodebuild \
+            -project FileSync.xcodeproj \
+            -scheme FileSync \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            -clonedSourcePackagesDirPath build/SourcePackages \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Create unsigned IPA
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/FileSync.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "App not found at $APP_PATH"
+            ls -la build/Build/Products/Release-iphoneos/ || true
+            exit 1
+          fi
+
+          rm -rf Payload FileSync-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry FileSync-unsigned.ipa Payload
+          ls -lh FileSync-unsigned.ipa
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: FileSync-unsigned-ipa
+          path: FileSync-unsigned.ipa
+          if-no-files-found: error
