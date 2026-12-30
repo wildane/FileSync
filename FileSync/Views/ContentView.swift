@@ -104,6 +104,25 @@ struct ContentView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                 }
+                Button("Test File Pick") {
+                    vm.statusLine = "Opening test file picker..."
+                    vm.addLog(SyncLogEntry(date: Date(), kind: .info, message: "Test file picker requested."))
+                    FolderPickerPresenter.shared.presentTestFilePicker(
+                        log: { message, isError in
+                            vm.statusLine = message
+                            vm.addLog(SyncLogEntry(date: Date(), kind: isError ? .error : .info, message: message))
+                        },
+                        onPick: { url in
+                            vm.addLog(SyncLogEntry(date: Date(), kind: .info, message: "Test file picker callback received: \(url.lastPathComponent)"))
+                        },
+                        onCancel: {
+                            vm.statusLine = "File picker cancelled."
+                            vm.addLog(SyncLogEntry(date: Date(), kind: .info, message: "Test file picker callback: cancelled."))
+                        }
+                    )
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
 
             // Folder jauh
