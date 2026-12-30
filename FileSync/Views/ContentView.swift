@@ -40,9 +40,16 @@ struct ContentView: View {
                 SettingsView(vm: vm)
             }
             .sheet(isPresented: $showFolderPicker) {
-                FolderPicker { url in
-                    vm.setLocalFolder(url: url)
-                }
+                FolderPicker(
+                    onPick: { url in
+                        // Tutup sheet dahulu supaya pengguna kembali ke skrin utama.
+                        showFolderPicker = false
+                        vm.setLocalFolder(url: url)
+                    },
+                    onCancel: {
+                        showFolderPicker = false
+                    }
+                )
             }
             .sheet(isPresented: $vm.showConflictSheet) {
                 ConflictResolutionView(vm: vm)

@@ -249,34 +249,67 @@ final class SyncViewModel: ObservableObject {
     }
 
     // Simpan bookmark folder tempatan.
-    func setLocalFolder(url: URL) {
+    // Pulangkan true jika bookmark berjaya disimpan.
+    @discardableResult
+    func setLocalFolder(url: URL) -> Bool {
         let didStart = url.startAccessingSecurityScopedResource()
         defer { if didStart { url.stopAccessingSecurityScopedResource() } }
+
+        let bookmark: Data
         do {
-            let bookmark = try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
-            settings.localFolderBookmark = bookmark
-            settings.localFolderName = url.lastPathComponent
-            addLog(SyncLogEntry(date: Date(), kind: .info, message: "Local folder set: \(url.lastPathComponent)"))
+            bookmark = try makeBookmark(for: url)
         } catch {
+            statusLine = "Failed to access the selected folder."
             addLog(SyncLogEntry(date: Date(), kind: .error, message: "Failed to save folder access: \(error.localizedDescription)"))
+            return false
         }
+
+        let name = url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent
+        var updated = settings
+        updated.localFolderBookmark = bookmark
+        updated.localFolderName = name
+        // Tetapkan seluruh struct supaya didSet menyimpan ke SettingsStore.
+        settings = updated
+        statusLine = "Local folder set: \(name)"
+        addLog(SyncLogEntry(date: Date(), kind: .info, message: "Local folder set: \(name)"))
+        return true
     }
 
     func resolveLocalFolderURL() -> URL? {
         guard let bookmark = settings.localFolderBookmark else { return nil }
         var stale = false
-        guard let url = try? URL(resolvingBookmarkData: bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &stale) else {
+        guard let url = resolveBookmark(bookmark, stale: &stale) else {
             return nil
         }
         if stale {
             // Cuba segarkan bookmark.
             let didStart = url.startAccessingSecurityScopedResource()
             defer { if didStart { url.stopAccessingSecurityScopedResource() } }
-            if let newData = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
-                settings.localFolderBookmark = newData
+            if let newData = try? makeBookmark(for: url) {
+                var updated = settings
+                updated.localFolderBookmark = newData
+                settings = updated
             }
         }
         return url
+    }
+
+    // Buat bookmark. Folder dari Files app (cth. On My iPhone) perlukan
+    // minimalBookmark; sesetengah penyedia fail provider hanya terima options kosong.
+    private func makeBookmark(for url: URL) throws -> Data {
+        do {
+            return try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+        } catch {
+            return try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+        }
+    }
+
+    private func resolveBookmark(_ data: Data, stale: inout Bool) -> URL? {
+        if let url = try? URL(resolvingBookmarkData: data, options: .withoutUI, relativeTo: nil, bookmarkDataIsStale: &stale) {
+            return url
+        }
+        stale = false
+        return try? URL(resolvingBookmarkData: data, options: [], relativeTo: nil, bookmarkDataIsStale: &stale)
     }
 }
 
