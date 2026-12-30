@@ -1,5 +1,5 @@
 import Foundation
-import NIOCore
+import NIO
 import Citadel
 
 // Servis SFTP. Guna Citadel (SwiftNIO SSH).
